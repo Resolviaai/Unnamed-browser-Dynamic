@@ -25,6 +25,7 @@
 #include <WebView2EnvironmentOptions.h>
 
 #include "design_tokens.h"
+#include "window_bounds.h"
 #include "prototype_core.h"
 #include "../../shared/privacy.hpp"
 #include "search_prefs.h"
@@ -341,6 +342,13 @@ struct Tab {
     bool prepareRequested = false;
     bool isInternal = false;
     bool asleep = false;
+    bool memoryLow = false;
+    bool suspendPending = false;
+    bool cancelSuspend = false;
+    uint64_t viewGeneration = 0;
+    unsigned webDownloads = 0;
+    std::optional<bool> visible;
+    std::optional<RECT> lastBounds;
     bool discarded = false;
     bool muted = false;
     bool playingAudio = false;
@@ -450,6 +458,8 @@ static ULONGLONG g_benchDeadlineTick = 0;
 
 // ------------------------------------------------------------------ Forward declarations
 static void EnsureEnvironment();
+static void UpdateLifecycleSweepTimer();
+static void RestoreTabMemory(Tab* t);
 static void EnsureTabWebView(Tab* t);
 static bool ApplyWebViewSettings(Tab* t);
 static void SyncChromeAndLayout();
@@ -1575,16 +1585,30 @@ static void SyncChromeAndLayout() {
     const bool hideForOverlay = g_chrome.showQuick || (at && (at->crashed || at->phishVisible));
     for (auto& t : g_tabs) {
         if (!t->controller) continue;
-        if (t.get() == at && !g_chrome.activeIsBlank && !hideForOverlay) {
-            t->controller->put_Bounds(pRect);
-            t->controller->put_IsVisible(TRUE);
-        } else if (sec && t.get() == sec && !g_chrome.showQuick && !sec->crashed && !sec->phishVisible) {
-            t->controller->put_Bounds(sRect);
-            t->controller->put_IsVisible(TRUE);
-        } else {
-            t->controller->put_IsVisible(FALSE);
+        // Layout also runs on chrome-only changes. Avoid sending duplicate
+        // visibility and sizing calls to every WebView2 controller.
+        if (t.get() == at || t.get() == sec || t->pinned) RestoreTabMemory(t.get());
+        const bool primary = t.get() == at && !g_chrome.activeIsBlank && !hideForOverlay;
+        const bool visible = primary || (sec && t.get() == sec && !g_chrome.showQuick &&
+                                          !sec->crashed && !sec->phishVisible);
+        if (visible) {
+            const RECT& bounds = primary ? pRect : sRect;
+            if ((!t->lastBounds || !EqualRect(&*t->lastBounds, &bounds)) &&
+                SUCCEEDED(t->controller->put_Bounds(bounds))) t->lastBounds = bounds;
+        }
+        if (t->visible != visible && SUCCEEDED(t->controller->put_IsVisible(visible))) {
+            if (!visible && t->visible.value_or(false) && t.get() != at && t.get() != sec) {
+                // Idle time starts at hide, even for long foreground sessions.
+                search::TabLifecycleEntry entry;
+                if (g_lifecycle.getTab(t->id, entry)) {
+                    entry.lastActiveTickMs = t->lastActiveTickMs = GetTickCount64();
+                    g_lifecycle.upsertTab(entry);
+                }
+            }
+            t->visible = visible;
         }
     }
+    UpdateLifecycleSweepTimer();
 
     if (g_addrEditing) PositionSuggestOverlay();
     InvalidateRect(g_hwnd, nullptr, FALSE);
@@ -2161,6 +2185,7 @@ static void SwitchToProfile(const std::wstring& profileId) {
         t->webview.Reset(); t->controller.Reset();
     }
     g_tabs.clear();
+    g_lifecycle.clear();
     g_active = -1;
     g_splitTabId = -1;
     g_pendingPerm.reset();
@@ -2220,6 +2245,9 @@ static void HandleInternalMessage(Tab* t, ICoreWebView2WebMessageReceivedEventAr
                 g_history.setCap((size_t)g_prefs.historyCap);
             if (key == "tabs.liveBudget" || key == "tabs.liveBudgetOverride")
                 g_lifecycle.setUserBudgetOverride(g_prefs.liveTabBudgetOverride);
+            if (key == "tabs.sleep" && !g_prefs.tabsSleep) {
+                for (auto& tab : g_tabs) RestoreTabMemory(tab.get());
+            }
             if (key == "tabs.sleep.minutes" || key == "tabs.sleep.pace" || key == "tabs.sleep.timeoutSec") {
                 search::LifecycleConfig cfg;
                 cfg.userLiveBudgetOverride = g_prefs.liveTabBudgetOverride;
@@ -2621,6 +2649,7 @@ static void AttachHandlers(Tab* t) {
                 if (!trusted) { args->put_Cancel(TRUE); return S_OK; }
             }
             tab->loading = true;
+            RestoreTabMemory(tab);
             tab->readerActive = false;
             tab->blockedCount = 0;
             tab->crashed = false;
@@ -2689,6 +2718,7 @@ static void AttachHandlers(Tab* t) {
             COREWEBVIEW2_WEB_ERROR_STATUS err = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
             if (!ok) args->get_WebErrorStatus(&err);
             tab->loading = false;
+            UpdateLifecycleSweepTimer();
             tab->isPdf = IsPdfUrl(tab->url);
             if (g_bench) { g_navError = ok ? 0 : (int)err; g_navEndMs = MsSinceStart(); }
 
@@ -2790,8 +2820,9 @@ static void AttachHandlers(Tab* t) {
                 BOOL playing = FALSE;
                 if (SUCCEEDED(sender->QueryInterface(IID_PPV_ARGS(&audioIf))) && SUCCEEDED(audioIf->get_IsDocumentPlayingAudio(&playing))) {
                     tab->playingAudio = (playing != FALSE);
-                    g_lifecycle.setFlags(tab->id, tab->pinned, tab->playingAudio, false, false, false, false,
-                                         tab->isPrivate, tab->id == g_splitTabId);
+                    if (tab->playingAudio) RestoreTabMemory(tab);
+                    UpdateLifecycleSweepTimer();
+                    RebuildChromeState();
                     if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
                 }
                 return S_OK;
@@ -2920,10 +2951,26 @@ static void AttachHandlers(Tab* t) {
                         PostMessageW(g_hwnd, WM_APP_DOWNLOAD_TICK, 0, 0);
                         return S_OK;
                     }).Get(), &tk);
+                auto* owner = FindTab(id);
+                const uint64_t generation = owner ? owner->viewGeneration : 0;
+                if (owner) {
+                    ++owner->webDownloads;
+                    RestoreTabMemory(owner);
+                }
                 op->add_StateChanged(Callback<ICoreWebView2StateChangedEventHandler>(
-                    [dlId](ICoreWebView2DownloadOperation* o, IUnknown*) -> HRESULT {
+                    [dlId, id, generation, inProgress = true](ICoreWebView2DownloadOperation* o, IUnknown*) mutable -> HRESULT {
                         if (g_closing) return S_OK;
-                        COREWEBVIEW2_DOWNLOAD_STATE st{}; o->get_State(&st);
+                        COREWEBVIEW2_DOWNLOAD_STATE st{};
+                        if (FAILED(o->get_State(&st))) return S_OK;
+                        const bool running = st == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+                        if (running != inProgress) {
+                            inProgress = running;
+                            if (auto* t = FindTab(id); t && t->viewGeneration == generation) {
+                                if (running) { ++t->webDownloads; RestoreTabMemory(t); }
+                                else if (t->webDownloads) --t->webDownloads;
+                                UpdateLifecycleSweepTimer();
+                            }
+                        }
                         for (auto& d : g_fallbackDownloads) if (d.id == dlId) {
                             if (st == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED) {
                                 d.state = L"completed";
@@ -2986,7 +3033,9 @@ static void AttachHandlers(Tab* t) {
                 g_env.Reset();
                 g_envReady = false;
                 g_envStarting = false;
+                g_lifecycle.clear();
                 for (auto& t2 : g_tabs) {
+                    ++t2->viewGeneration;
                     if (t2->controller) { t2->controller.Reset(); t2->webview.Reset(); t2->find.Reset(); }
                     t2->started = false;
                     t2->crashed = true;
@@ -3058,7 +3107,7 @@ static void FailTab(Tab* t, HRESULT hr) {
 
 static void EnsureTabWebView(Tab* t) {
     if (!t || g_closing || t->started || (!t->popup && !t->prepareRequested && (t->url.empty() || t->url == L"about:blank"))) return;
-    if (!g_envReady) { EnsureEnvironment(); return; }
+    if (!g_envReady) { t->prepareRequested = true; EnsureEnvironment(); return; }
     t->started = true;
     t->discarded = false;
     t->asleep = false;
@@ -3067,6 +3116,11 @@ static void EnsureTabWebView(Tab* t) {
         auto* tab = FindTab(id);
         if (!tab) { if (controller) controller->Close(); return S_OK; }
         if (FAILED(hr) || !controller) { FailTab(tab, FAILED(hr) ? hr : E_FAIL); return S_OK; }
+        ++tab->viewGeneration;
+        tab->suspendPending = tab->cancelSuspend = tab->memoryLow = tab->asleep = false;
+        tab->webDownloads = 0;
+        tab->visible.reset();
+        tab->lastBounds.reset();
         tab->controller = controller;
         if (FAILED(controller->get_CoreWebView2(&tab->webview)) || !tab->webview) {
             controller->Close(); tab->controller.Reset(); FailTab(tab, E_FAIL); return S_OK;
@@ -3174,67 +3228,114 @@ static void EnsureEnvironment() {
                 if (g_closing) return S_OK;
                 if (FAILED(hr) || !env) { FailTab(ActiveTab(), FAILED(hr) ? hr : E_FAIL); return S_OK; }
                 g_env = env; g_envReady = true; g_envMs = MsSinceStart();
-                for (auto& t : g_tabs) EnsureTabWebView(t.get());
+                // Restoring a session must not navigate every saved URL. Only
+                // create visible panes and tabs explicitly requested while the
+                // environment was starting (including pending popups).
+                for (auto& t : g_tabs) {
+                    if (t.get() == ActiveTab() || t->id == g_splitTabId || t->popup || t->prepareRequested)
+                        EnsureTabWebView(t.get());
+                }
                 return S_OK;
             }).Get());
     if (FAILED(hr)) { g_envStarting = false; FailTab(ActiveTab(), hr); }
 }
 
 // ------------------------------------------------------------------ Adaptive Tab Lifecycle Sweep
+static bool CanSleepTab(const Tab* t) {
+    return g_prefs.tabsSleep && t->controller && t->webview && !t->visible.value_or(true) &&
+           t != ActiveTab() && t->id != g_splitTabId && !t->pinned && !t->playingAudio &&
+           !t->loading && !t->webDownloads && !t->crashed && !t->popupDeferral &&
+           !(g_pendingPerm && g_pendingPerm->tabId == t->id);
+}
+
 static void UpdateLifecycleSweepTimer() {
     if (g_bench || g_closing || !g_hwnd) return;
-    bool need = g_prefs.tabsSleep && ((int)g_lifecycle.liveControllerCount() > g_lifecycle.liveBudget());
+    // Timeouts apply below the RAM budget as well. Stop polling when nothing
+    // eligible remains, including idle sessions with only suspended tabs.
+    const bool need = g_prefs.tabsSleep && std::any_of(g_tabs.begin(), g_tabs.end(), [](const auto& t) {
+        return !t->asleep && !t->suspendPending && CanSleepTab(t.get());
+    });
     if (need && !g_lifecycleSweepArmed) {
-        SetTimer(g_hwnd, kTimerLifecycleSweep, 60'000, nullptr);
-        g_lifecycleSweepArmed = true;
+        g_lifecycleSweepArmed = SetTimer(g_hwnd, kTimerLifecycleSweep, 60'000, nullptr) != 0;
     } else if (!need && g_lifecycleSweepArmed) {
         KillTimer(g_hwnd, kTimerLifecycleSweep);
         g_lifecycleSweepArmed = false;
     }
 }
 
+static void RestoreTabMemory(Tab* t) {
+    if (t->suspendPending) t->cancelSuspend = true;
+    if (!t->webview || (!t->asleep && !t->memoryLow)) return;
+    if (t->asleep) {
+        ComPtr<ICoreWebView2_3> w3;
+        if (FAILED(t->webview.As(&w3)) || FAILED(w3->Resume())) return;
+        t->asleep = false;
+    }
+    if (t->memoryLow) {
+        ComPtr<ICoreWebView2_19> w19;
+        if (FAILED(t->webview.As(&w19)) ||
+            FAILED(w19->put_MemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL))) return;
+        t->memoryLow = false;
+    }
+    g_lifecycle.applyAction({t->id, search::LifecycleActionKind::RestoreNormal,
+        t == ActiveTab() ? search::TabLifecycleState::Active : search::TabLifecycleState::Background});
+}
+
+static void RequestTabSuspend(Tab* t) {
+    if (t->asleep || t->suspendPending || !CanSleepTab(t)) return;
+    ComPtr<ICoreWebView2_3> w3;
+    if (FAILED(t->webview.As(&w3))) return;
+    t->suspendPending = true;
+    t->cancelSuspend = false;
+    HRESULT hr = w3->TrySuspend(Callback<ICoreWebView2TrySuspendCompletedHandler>(
+        [id = t->id, generation = t->viewGeneration](HRESULT result, BOOL suspended) -> HRESULT {
+            auto* tab = FindTab(id);
+            if (!tab || tab->viewGeneration != generation) return S_OK;
+            tab->suspendPending = false;
+            if (SUCCEEDED(result) && suspended) {
+                tab->asleep = true;
+                if (tab->cancelSuspend || !CanSleepTab(tab)) {
+                    // Activation, split view or media start raced the completion.
+                    RestoreTabMemory(tab);
+                } else {
+                    g_lifecycle.applyAction({id, search::LifecycleActionKind::TrySuspend,
+                                             search::TabLifecycleState::Suspended});
+                }
+                RebuildChromeState();
+                if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+            }
+            UpdateLifecycleSweepTimer();
+            return S_OK;
+        }).Get());
+    if (FAILED(hr)) t->suspendPending = false;
+}
+
 static void RunLifecycleSweep() {
     if (g_bench || g_closing || !g_prefs.tabsSleep) return;
     for (auto& t : g_tabs) {
         if (!t->controller) continue;
-        g_lifecycle.setFlags(t->id, t->pinned, t->playingAudio, false, false, false, false,
-                             t->isPrivate, t->id == g_splitTabId);
+        g_lifecycle.setFlags(t->id, t->pinned, t->playingAudio, t->webDownloads != 0,
+                             false, false, !CanSleepTab(t.get()), t->isPrivate, t->id == g_splitTabId);
     }
-    auto actions = g_lifecycle.evaluate(GetTickCount64());
-    for (const auto& a : actions) {
+    for (const auto& a : g_lifecycle.evaluate(GetTickCount64())) {
         Tab* t = FindTab((int)a.tabId);
-        if (!t || !t->webview) { g_lifecycle.applyAction(a); continue; }
-        if (a.kind == search::LifecycleActionKind::SetMemoryLow) {
+        if (!t || !t->webview) continue;
+        if (a.kind == search::LifecycleActionKind::RestoreNormal) {
+            RestoreTabMemory(t);
+        } else if (!CanSleepTab(t) || t->asleep || t->suspendPending) {
+            continue;
+        } else if (a.kind == search::LifecycleActionKind::SetMemoryLow) {
             ComPtr<ICoreWebView2_19> w19;
-            if (SUCCEEDED(t->webview.As(&w19)))
-                w19->put_MemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
-            t->asleep = true;
-            g_lifecycle.applyAction(a);
-        } else if (a.kind == search::LifecycleActionKind::TrySuspend) {
-            ComPtr<ICoreWebView2_3> w3;
-            if (SUCCEEDED(t->webview.As(&w3))) {
-                w3->TrySuspend(Callback<ICoreWebView2TrySuspendCompletedHandler>(
-                    [tid = t->id](HRESULT, BOOL) -> HRESULT {
-                        if (auto* tab = FindTab(tid)) tab->asleep = true;
-                        return S_OK;
-                    }).Get());
+            if (SUCCEEDED(t->webview.As(&w19)) &&
+                SUCCEEDED(w19->put_MemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW))) {
+                t->memoryLow = true;
+                g_lifecycle.applyAction(a);
             }
-            g_lifecycle.applyAction(a);
-        } else if (a.kind == search::LifecycleActionKind::DiscardController && t != ActiveTab() && t->id != g_splitTabId) {
-            if (t->controller) t->controller->Close();
-            t->find.Reset(); t->webview.Reset(); t->controller.Reset();
-            t->started = false;
-            t->findEventsHooked = false;
-            t->webResFilterAdded = false;
-            t->discarded = true;
-            t->asleep = true;
-            g_lifecycle.applyAction(a);
-        } else if (a.kind == search::LifecycleActionKind::RestoreNormal) {
-            ComPtr<ICoreWebView2_19> w19;
-            if (SUCCEEDED(t->webview.As(&w19)))
-                w19->put_MemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
-            t->asleep = false;
-            g_lifecycle.applyAction(a);
+        } else if (a.kind == search::LifecycleActionKind::TrySuspend ||
+                   a.kind == search::LifecycleActionKind::DiscardController) {
+            // WebView2 cannot prove a page has no unsaved edits. Under pressure
+            // suspend early instead of permanently destroying live page state.
+            RequestTabSuspend(t);
         }
     }
     UpdateLifecycleSweepTimer();
@@ -3308,11 +3409,6 @@ static void SelectTab(int idx) {
     if (idx != g_active && g_fullscreen) SetFullscreen(false);
     if (auto* old = ActiveTab(); old && old->id != g_tabs[idx]->id) {
         g_prevActiveTabId = old->id;
-        if (old->webview && g_prefs.tabsSleep) {
-            ComPtr<ICoreWebView2_19> w19;
-            if (SUCCEEDED(old->webview.As(&w19)))
-                w19->put_MemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
-        }
     }
     g_active = idx;
     g_addrEditing = false;
@@ -3322,12 +3418,7 @@ static void SelectTab(int idx) {
     t->lastActiveTickMs = GetTickCount64();
     g_lifecycle.activateTab(t->id, t->lastActiveTickMs);
     EnsureTabWebView(t);
-    if (t->webview) {
-        ComPtr<ICoreWebView2_19> w19;
-        if (SUCCEEDED(t->webview.As(&w19)))
-            w19->put_MemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
-        t->asleep = false;
-    }
+    RestoreTabMemory(t);
     RebuildChromeState();
     // Auto-scroll active tab into view inside sidebar rail (BUG-35 fix!)
     for (int vi = 0; vi < (int)g_chrome.tabs.size(); ++vi) {
@@ -4242,16 +4333,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         auto* m = (MINMAXINFO*)lp;
         m->ptMinTrackSize.x = Px(520);
         m->ptMinTrackSize.y = Px(360);
-        // Frameless maximize must stop at the work area, not cover the taskbar.
-        if (!g_fullscreen && IsZoomed(hwnd)) {
-            MONITORINFO mi{sizeof(mi)};
-            if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
-                m->ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
-                m->ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top;
-                m->ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
-                m->ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top;
-            }
-        }
+        MONITORINFO monitor{sizeof(MONITORINFO)};
+        if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor))
+            search::window::SetMaxBounds(*m, monitor, g_fullscreen);
         return 0;
     }
     case WM_NCHITTEST: {
@@ -4282,12 +4366,16 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_renderer.setDpi((float)g_dpi);
         g_framePacer.refreshDisplayRate();
         RefreshTheme();
-        RECT* r = (RECT*)lp;
-        SetWindowPos(hwnd, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        search::window::RefreshBounds(hwnd, g_fullscreen, reinterpret_cast<RECT*>(lp));
         SyncChromeAndLayout();
         return 0;
     }
+    case WM_DISPLAYCHANGE:
+        g_framePacer.refreshDisplayRate();
+        [[fallthrough]];
     case WM_SETTINGCHANGE:
+        if (msg == WM_DISPLAYCHANGE || wp == SPI_SETWORKAREA)
+            search::window::RefreshBounds(hwnd, g_fullscreen);
         RefreshTheme();
         SyncChromeAndLayout();
         return 0;

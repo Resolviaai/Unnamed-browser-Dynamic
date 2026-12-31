@@ -8,7 +8,11 @@ namespace dynamic_browser::tokens {
 inline constexpr float kSideWidthDefault = 232.0f;
 inline constexpr float kSideWidthMin = 120.0f;
 inline constexpr float kSideWidthMax = 420.0f;
-inline constexpr float kStripHeight = 52.0f;
+inline constexpr float kStripHeight = 44.0f;
+inline constexpr float kTopStripHeight = 40.0f;
+inline constexpr float kCaptionButtonWidth = 46.0f;
+inline constexpr float kCaptionStripHeight = 32.0f;
+inline constexpr float kCaptionReserveWidth = 3.0f * kCaptionButtonWidth;
 inline constexpr float kCompactStripHeight = 36.0f;
 inline constexpr float kTopTabHeight = 28.0f;
 inline constexpr float kCardGap = 8.0f;

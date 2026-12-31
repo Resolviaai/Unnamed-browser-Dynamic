@@ -1,6 +1,7 @@
 // Exact 1:1 port of Sources/Search/Design.swift (Palette, Greys, Metrics, Spaces, Motion)
 // with WCAG 2.1 AA contrast compliance (>= 4.5:1 on Light & Dark) and calm monochrome aesthetics.
 #pragma once
+#include "../../shared/tokens.hpp"
 #include <windows.h>
 #include <d2d1.h>
 #include <algorithm>
@@ -11,46 +12,46 @@
 namespace search_ui {
 
 // Metrics from Design.swift & Side.swift
-inline constexpr float kSideWidthDefault = 232.0f;
-inline constexpr float kSideWidthMin = 120.0f; // matches Design.swift narrow icon-strip mode
-inline constexpr float kSideWidthMax = 420.0f;
-inline constexpr float kStripHeight = 44.0f; // sidebar header zone (compacted from 52)
-inline constexpr float kTopStripHeight = 40.0f; // tabs-across-top strip: page starts higher (was 52)
-inline constexpr float kCompactStripHeight = 36.0f;
-inline constexpr float kTopTabHeight = 28.0f;
-inline constexpr float kCardGap = 8.0f;
-inline constexpr float kCardRadius = 10.0f;
-inline constexpr float kSidePadding = 10.0f;
-inline constexpr float kRowHeight = 28.0f;
-inline constexpr float kRowHeightRoomy = 36.0f;
-inline constexpr float kRowGap = 2.0f;
-inline constexpr float kRowRadius = 6.0f;
-inline constexpr float kGroupHeaderHeight = 24.0f;
-inline constexpr float kDoorSize = 26.0f;
-inline constexpr float kMarkSize = 16.0f;
-inline constexpr float kPinSquare = 34.0f;
-inline constexpr float kPinSquareRoomy = 44.0f;
-inline constexpr float kPinGap = 4.0f;
-inline constexpr float kPinRadius = 9.0f;
-inline constexpr float kTitleFontSize = 12.5f;
-inline constexpr float kSmallFontSize = 11.0f;
-inline constexpr float kMicroFontSize = 10.0f;
-inline constexpr float kFootHeight = 38.0f;
-inline constexpr float kFindBarHeight = 36.0f;
-inline constexpr float kSplitDivider = 6.0f;
-inline constexpr float kLoadBarHeight = 2.0f;
-inline constexpr float kCaptionButtonWidth = 46.0f;  // standard Windows caption button width
-inline constexpr float kCaptionStripHeight = 32.0f;  // frameless caption button row height
-inline constexpr float kCaptionReserveWidth = 138.0f; // 3 * kCaptionButtonWidth (min/max/close)
+using dynamic_browser::tokens::kSideWidthDefault;
+using dynamic_browser::tokens::kSideWidthMin;
+using dynamic_browser::tokens::kSideWidthMax;
+using dynamic_browser::tokens::kStripHeight;
+using dynamic_browser::tokens::kTopStripHeight;
+using dynamic_browser::tokens::kCompactStripHeight;
+using dynamic_browser::tokens::kTopTabHeight;
+using dynamic_browser::tokens::kCardGap;
+using dynamic_browser::tokens::kCardRadius;
+using dynamic_browser::tokens::kSidePadding;
+using dynamic_browser::tokens::kRowHeight;
+using dynamic_browser::tokens::kRowHeightRoomy;
+using dynamic_browser::tokens::kRowGap;
+using dynamic_browser::tokens::kRowRadius;
+using dynamic_browser::tokens::kGroupHeaderHeight;
+using dynamic_browser::tokens::kDoorSize;
+using dynamic_browser::tokens::kMarkSize;
+using dynamic_browser::tokens::kPinSquare;
+using dynamic_browser::tokens::kPinSquareRoomy;
+using dynamic_browser::tokens::kPinGap;
+using dynamic_browser::tokens::kPinRadius;
+using dynamic_browser::tokens::kTitleFontSize;
+using dynamic_browser::tokens::kSmallFontSize;
+using dynamic_browser::tokens::kMicroFontSize;
+using dynamic_browser::tokens::kFootHeight;
+using dynamic_browser::tokens::kFindBarHeight;
+using dynamic_browser::tokens::kSplitDivider;
+using dynamic_browser::tokens::kLoadBarHeight;
+using dynamic_browser::tokens::kCaptionButtonWidth;
+using dynamic_browser::tokens::kCaptionStripHeight;
+using dynamic_browser::tokens::kCaptionReserveWidth;
 
 // Motion timing constants (interruptible ease-out, zero bounce, zero idle timers).
 namespace motion {
-inline constexpr float kHoverMs = 100.0f;       // 80–120 ms hover fade
-inline constexpr float kMicroMs = 140.0f;       // 100–180 ms micro-interactions
-inline constexpr float kTabSlideMs = 160.0f;    // active tab pill slide
-inline constexpr float kPanelMs = 180.0f;       // 150–220 ms sidebar fold / find / toast / overlays
-inline constexpr float kPressScale = 0.97f;     // matches Design.swift Motion.give
-inline constexpr float kTooltipDelayMs = 450.0f;
+using dynamic_browser::tokens::motion::kHoverMs;
+using dynamic_browser::tokens::motion::kMicroMs;
+using dynamic_browser::tokens::motion::kTabSlideMs;
+using dynamic_browser::tokens::motion::kPanelMs;
+using dynamic_browser::tokens::motion::kPressScale;
+using dynamic_browser::tokens::motion::kTooltipDelayMs;
 inline constexpr float kProgressTauSec = 0.22f;
 
 // Convert duration (ms) to exponential decay time constant (s) reaching ~95% at duration.

@@ -18,12 +18,14 @@ inline const std::string& kInternalHtmlStr() {
 <title>Search</title>
 <style>
 :root{
+  color-scheme:light;
   --ground:#ffffff;--frame:#f4f4f4;--ink:#171717;--muted:#666666;--faint:#a6a6a6;
   --hairline:rgba(0,0,0,.095);--wash:rgba(0,0,0,.068);--hover:rgba(0,0,0,.044);
   --card:#fafafa;--field:rgba(0,0,0,.038);--accent:#171717;--accent-ink:#ffffff;
   --safe:#127336;--unsafe:#a34705;--danger:#c22630;--focus:#525252;--radius:10px;
 }
 [data-theme="dark"]{
+  color-scheme:dark;
   --ground:#1c1c1c;--frame:#131313;--ink:#ededed;--muted:#9e9e9e;--faint:#5e5e5e;
   --hairline:rgba(255,255,255,.10);--wash:rgba(255,255,255,.092);--hover:rgba(255,255,255,.062);
   --card:#232323;--field:rgba(255,255,255,.055);--accent:#ededed;--accent-ink:#171717;
@@ -33,9 +35,9 @@ inline const std::string& kInternalHtmlStr() {
 html,body{height:100%;background:var(--ground);color:var(--ink);font:13px/1.45 "Segoe UI Variable","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased;overflow:hidden}
 .shell{display:flex;height:100%;width:100%}
 .rail{width:236px;min-width:236px;background:var(--frame);border-right:1px solid var(--hairline);display:flex;flex-direction:column;padding:14px 10px;gap:8px;overflow-y:auto}
-.rail-search{position:relative;margin-bottom:4px}
-.rail-search svg{position:absolute;left:9px;top:50%;transform:translateY(-50%);color:var(--muted);pointer-events:none}
-.rail-search input{width:100%;height:30px;border:1px solid var(--hairline);border-radius:7px;background:var(--ground);color:var(--ink);font:inherit;font-size:12.5px;padding:0 10px 0 30px;outline:none;transition:border-color .12s ease-out}
+.rail-search{position:relative;flex:none;margin-bottom:4px}
+.rail-search svg{position:absolute;width:14px;height:14px;left:9px;top:50%;transform:translateY(-50%);color:var(--muted);pointer-events:none}
+.rail-search input[type="text"]{width:100%;height:30px;border:1px solid var(--hairline);border-radius:7px;background:var(--ground);color:var(--ink);font:inherit;font-size:12.5px;padding:0 10px 0 32px;outline:none;transition:border-color .12s ease-out}
 .rail-search input:focus{border-color:var(--focus)}
 .rail-group{display:flex;flex-direction:column;gap:1px;padding-bottom:8px;border-bottom:1px solid var(--hairline)}
 .rail-group:last-child{border-bottom:none}
@@ -68,6 +70,21 @@ button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-vis
 select,input[type="text"],input[type="url"],input[type="number"],textarea{height:30px;padding:0 9px;border-radius:7px;border:1px solid var(--hairline);background:var(--ground);color:var(--ink);font:inherit;font-size:12.5px;outline:none;transition:border-color .12s ease-out}
 textarea{height:110px;padding:8px 10px;width:100%;resize:vertical;font-family:"Cascadia Code","Consolas",monospace;font-size:12px;line-height:1.45}
 select:focus,input:focus,textarea:focus{border-color:var(--focus)}
+@media (forced-colors:none){
+  *{scrollbar-width:thin;scrollbar-color:var(--muted) transparent}
+  select{cursor:pointer;max-width:100%;text-overflow:ellipsis}
+  select:hover{border-color:var(--muted)}
+  @supports (appearance:base-select){
+    select,select::picker(select){appearance:base-select}
+    select{display:inline-flex;align-items:center;gap:10px}
+    select::picker(select){padding:4px;border:1px solid var(--hairline);border-radius:var(--radius);background:var(--card);color:var(--ink);font:inherit;box-shadow:0 4px 16px #0002}
+    select option{padding:6px 9px;border-radius:6px;gap:8px;cursor:pointer}
+    select option:checked{background:var(--wash)}
+    select option:is(:hover,:focus-visible){background:var(--hover);outline:1px solid var(--focus);outline-offset:-1px}
+  }
+}
+@media (forced-colors:active){:is(input,select,button,textarea):focus-visible{outline:2px solid Highlight}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 .btn{height:30px;padding:0 12px;border-radius:7px;border:1px solid var(--hairline);background:var(--ground);color:var(--ink);font:inherit;font-size:12.5px;font-weight:500;cursor:pointer;transition:background .1s ease-out,transform .08s ease-out}
 .btn:hover{background:var(--hover)}
 .btn:active{transform:scale(.97)}
@@ -318,7 +335,7 @@ function ensureRail() {
     if (rs && document.activeElement !== rs && rs.value !== STATE.query) rs.value = STATE.query;
     return;
   }
-  let html = `<div class="rail-search">${ICONS.search}<input id="railSearch" type="text" placeholder="Find a setting…" value="${esc(STATE.query)}" data-input="search"></div>`;
+  let html = `<div class="rail-search">${ICONS.search}<input id="railSearch" type="text" aria-label="Find a setting" placeholder="Find a setting…" value="${esc(STATE.query)}" data-input="search"></div>`;
   for (const grp of SETTINGS_PAGES) {
     html += `<div class="rail-group">` + grp.map(p =>
       `<button class="nav-item" data-action="go" data-route="settings" data-page="${esc(p.id)}">${ICONS[p.icon]}<span>${esc(p.title)}</span></button>`

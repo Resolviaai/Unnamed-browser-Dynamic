@@ -1,4 +1,5 @@
 #include "../src/prototype_core.h"
+#include "../src/window_bounds.h"
 #include "../src/search_prefs.h"
 
 #include <cstdio>
@@ -15,6 +16,22 @@ int main() {
             ++failures;
         }
     };
+
+    MONITORINFO monitor{sizeof(MONITORINFO)};
+    monitor.rcMonitor = {-1920, -90, 0, 990};
+    auto workArea = [&](RECT work, bool full, LONG x, LONG y, LONG width, LONG height, const char* name) {
+        MINMAXINFO sizes{};
+        monitor.rcWork = work;
+        search::window::SetMaxBounds(sizes, monitor, full);
+        check(sizes.ptMaxPosition.x == x && sizes.ptMaxPosition.y == y &&
+              sizes.ptMaxSize.x == width && sizes.ptMaxSize.y == height, name);
+    };
+    workArea({-1920,-90,0,930}, false, 0,0,1920,1020, "bottom taskbar");
+    workArea({-1920,-30,0,990}, false, 0,60,1920,1020, "top taskbar");
+    workArea({-1860,-90,0,990}, false, 60,0,1860,1080, "left taskbar");
+    workArea({-1920,-90,-60,990}, false, 0,0,1860,1080, "right taskbar");
+    workArea({-1920,-90,0,930}, true, 0,0,1920,1080, "explicit fullscreen");
+    workArea(monitor.rcMonitor, false, 0,0,1920,1080, "no reserved space");
 
     using search::SelectionAfterClose;
     check(SelectionAfterClose(0, 0, 0) == -1, "empty list");
