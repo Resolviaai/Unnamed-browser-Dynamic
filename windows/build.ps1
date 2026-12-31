@@ -38,10 +38,10 @@ if ($CoreTests) {
     $target = Join-Path $build $OutputName
     $iconRes = Join-Path $build 'search-icon.res'
     $rcLine = 'rc.exe /nologo /I "' + (Join-Path $root 'resources') + '" /fo "' + $iconRes + '" "' + (Join-Path $root 'src\search.rc') + '"'
-    $libs = 'winhttp.lib bcrypt.lib runtimeobject.lib d2d1.lib dwrite.lib crypt32.lib webauthn.lib dwmapi.lib comdlg32.lib ole32.lib oleaut32.lib comctl32.lib shlwapi.lib shell32.lib user32.lib gdi32.lib advapi32.lib version.lib'
-    $line = 'cl.exe /nologo /std:c++20 /O2 /MT /EHsc /W4 /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /I"' +
+    $libs = 'winhttp.lib bcrypt.lib runtimeobject.lib d2d1.lib dwrite.lib crypt32.lib webauthn.lib dwmapi.lib comdlg32.lib ole32.lib oleaut32.lib comctl32.lib shlwapi.lib shell32.lib user32.lib gdi32.lib advapi32.lib'
+    $line = 'cl.exe /nologo /std:c++20 /O2 /MT /EHsc /W4 /guard:cf /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /I"' +
         (Split-Path $header) + '" "' + (Join-Path $root 'src\main.cpp') + '" /Fe:"' + $target + '" /Fo:"' +
-        (Join-Path $build 'main.obj') + '" /link /SUBSYSTEM:WINDOWS /MANIFEST:EMBED /MANIFESTINPUT:"' +
+        (Join-Path $build 'main.obj') + '" /link /guard:cf /SUBSYSTEM:WINDOWS /MANIFEST:EMBED /MANIFESTINPUT:"' +
         (Join-Path $root 'src\app.manifest') + '" "' + $lib + '" "' + $iconRes + '" ' + $libs
 }
 $batch = Join-Path $build 'compile.cmd'
@@ -54,7 +54,10 @@ if ($LASTEXITCODE -ne 0) { throw "Compiler/linker failed ($LASTEXITCODE)." }
 if (!$CoreTests) {
     $hello = Join-Path $build 'hello'
     New-Item -Type Directory -Force -Path $hello | Out-Null
-    Copy-Item -LiteralPath (Join-Path $root 'tests\hello\index.html') -Destination (Join-Path $hello 'index.html') -Force
+    $helloSrc = Join-Path $root 'tests\hello\index.html'
+    if (Test-Path -LiteralPath $helloSrc) {
+        Copy-Item -LiteralPath $helloSrc -Destination (Join-Path $hello 'index.html') -Force
+    }
 }
 Write-Host "Built: $target"
 if ($CoreTests) { & $target; if ($LASTEXITCODE -ne 0) { throw 'Core tests failed.' } }

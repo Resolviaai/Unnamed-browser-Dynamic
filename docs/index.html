@@ -1,211 +1,215 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Unnamed browser(Dynamic) — Minimal native browser</title>
-  <meta name="description" content="A lightweight, minimal, security-first native desktop browser for Windows and Linux built in C++20.">
-  <meta name="color-scheme" content="dark light">
-  <link rel="stylesheet" href="./styles.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Search by Office Commun — Dynamic for macOS, Windows &amp; Linux</title>
+<meta name="description" content="Search, by Office Commun, continued as Dynamic for macOS, Windows and Linux. Native engines, speed and low memory first, no telemetry. Build from source today; downloads appear here when a release is published.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0e1013">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f7f9">
+<link rel="stylesheet" href="./styles.css">
+<noscript><style>#theme-toggle{display:none}</style></noscript>
 </head>
 <body>
-  <header class="topbar">
-    <div class="container topbar-inner">
-      <a class="brand" href="#top">
-        <svg class="brand-mark" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <rect x="3" y="3" width="18" height="18" rx="5"></rect>
-          <path d="M9 8.5v7"></path>
-          <path d="M13 8.5h2a2.5 2.5 0 0 1 0 5h-2"></path>
-          <path d="M13 8.5v7"></path>
-        </svg>
-        <span>Unnamed browser<span class="brand-sub">(Dynamic)</span></span>
-      </a>
-      <nav class="nav" aria-label="Primary">
-        <a href="#download">Download</a>
-        <a href="#architecture">Architecture</a>
-        <a href="#build">Build</a>
-        <a id="nav-repo" href="https://github.com/Resolviaai/Unnamed-browser-Dynamic" target="_blank" rel="noopener noreferrer">Source</a>
-        <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle color theme" title="Toggle theme">
-          <svg id="icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="4"></circle>
-            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
-          </svg>
-          <svg id="icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
-            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
-          </svg>
-        </button>
-      </nav>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="site-header">
+  <div class="wrap header-in">
+    <a class="brand" href="#top" aria-label="Search by Office Commun — back to top">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="3"></rect><path d="M3 9h18M6.5 6.5h.01M9.5 6.5h.01"></path></svg>
+      <span class="brand-name">Search</span>
+      <span class="brand-sub">by Office Commun</span>
+      <span class="brand-tag">Dynamic</span>
+    </a>
+    <nav class="main-nav" aria-label="Primary">
+      <a href="#download">Download</a>
+      <a href="#why">Why Dynamic</a>
+      <a href="#build">Build</a>
+      <a href="#faq">FAQ</a>
+      <a href="https://github.com/Resolviaai/Unnamed-browser-Dynamic" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <button id="theme-toggle" class="icon-btn" type="button" aria-label="Switch to light theme" title="Toggle color theme">
+        <svg id="icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41 1.41M17.66 6.34l1.41-1.41"></path></svg>
+        <svg id="icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" hidden><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+      </button>
+    </nav>
+  </div>
+</header>
+
+<main id="main" tabindex="-1">
+  <section class="hero wrap" id="top" aria-labelledby="page-title">
+    <p class="pill"><span class="dot" aria-hidden="true"></span><span id="meta-version">v1.0.31 · Experimental · 233c70e</span></p>
+    <h1 id="page-title">The quiet browser for every desktop.</h1>
+    <p class="lead">Search by Office Commun, continued as Dynamic for macOS, Windows and Linux. It runs on the web engine each system already ships, keeps memory and CPU low, and sends no telemetry — just the page.</p>
+    <div class="hero-actions">
+      <a id="primary-cta" class="btn primary" href="#download"><span id="primary-cta-label">Choose your system</span><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 5v14M19 12l-7 7-7-7"></path></svg></a>
+      <a class="btn ghost" href="https://github.com/Resolviaai/Unnamed-browser-Dynamic" target="_blank" rel="noopener noreferrer">View on GitHub</a>
     </div>
-  </header>
+    <p class="hero-note" id="detected-note">Binaries are published on GitHub Releases when available. Until then, every card below gives you a copyable build command.</p>
+  </section>
 
-  <main id="top">
-    <section class="hero container">
-      <div class="pill" id="version-pill">
-        <span class="dot"></span>
-        <span id="meta-version">v1.0.31</span>
-        <span class="sep">·</span>
-        <span id="meta-channel">Experimental</span>
-        <span class="sep">·</span>
-        <code id="meta-commit">233c70e</code>
-      </div>
-      <h1>Quiet speed for Windows and Linux.</h1>
-      <p class="lead">
-        A minimal, native C++20 desktop browser focused on low memory use, fast startup, strict isolation, and one shared core that keeps Windows and Linux moving together.
-      </p>
-      <div class="hero-actions">
-        <a id="primary-cta" class="btn btn-primary" href="#download">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M12 3v12"></path>
-            <path d="M7 10l5 5 5-5"></path>
-            <path d="M5 20h14"></path>
-          </svg>
-          <span id="primary-cta-label">Choose platform</span>
-        </a>
-        <a class="btn btn-ghost" href="https://github.com/Resolviaai/Unnamed-browser-Dynamic" target="_blank" rel="noopener noreferrer">
-          View repository
-        </a>
-      </div>
-      <p class="meta-line" id="meta-updated">Last synced from main branch metadata.</p>
-    </section>
+  <section id="download" class="section wrap" aria-labelledby="download-h">
+    <div class="section-head">
+      <p class="eyebrow">Download &amp; build</p>
+      <h2 id="download-h">Get it for your system</h2>
+      <p>When a tagged release publishes a binary, its download link and SHA-256 checksum appear on the card automatically. Until then, build from source — there are no placeholder links here. <a id="releases-link" href="https://github.com/Resolviaai/Unnamed-browser-Dynamic/releases" target="_blank" rel="noopener noreferrer">All releases</a></p>
+      <p class="meta-line" id="meta-updated">Release metadata is refreshed by the Pages workflow on every push to main.</p>
+    </div>
 
-    <section id="download" class="section container">
-      <div class="section-head">
-        <h2>Downloads</h2>
-        <p>Updates automatically whenever a new commit lands on <code>main</code> or a release is published.</p>
-      </div>
-      <div class="grid-3">
-        <article class="card" id="card-windows">
-          <div class="card-top">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="3" y="4" width="18" height="14" rx="2"></rect>
-              <path d="M8 20h8M12 18v2"></path>
-            </svg>
-            <span class="status status-amber" id="win-status">Source ready</span>
-          </div>
-          <h3>Windows 11 x64</h3>
-          <p class="card-sub">Win32 · Direct2D · DirectWrite · WebView2</p>
-          <p class="card-body" id="win-note">Hardened source committed. Release binary requires WebView2 SDK 1.0.4443.33 and MSVC build.</p>
-          <div class="card-foot">
-            <a class="btn btn-secondary btn-block" id="win-btn" href="#build">Build instructions</a>
-            <div class="hash" id="win-sha" hidden></div>
-          </div>
-        </article>
-
-        <article class="card" id="card-linux">
-          <div class="card-top">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <polyline points="4 17 10 11 4 5"></polyline>
-              <line x1="12" y1="19" x2="20" y2="19"></line>
-            </svg>
-            <span class="status status-emerald" id="linux-status">CI passing</span>
-          </div>
-          <h3>Linux x64</h3>
-          <p class="card-sub">C++20 · GTK4 · WebKitGTK 6.0</p>
-          <p class="card-body" id="linux-note">Sandboxed Ubuntu 24.04 build and smoke test passing in CI. Build from source or use tagged release artifacts.</p>
-          <div class="card-foot">
-            <a class="btn btn-secondary btn-block" id="linux-btn" href="#build">Build instructions</a>
-            <div class="hash" id="linux-sha" hidden></div>
-          </div>
-        </article>
-
-        <article class="card" id="card-macos">
-          <div class="card-top">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="4" y="4" width="16" height="16" rx="4"></rect>
-              <circle cx="12" cy="12" r="3"></circle>
-            </svg>
-            <span class="status" id="mac-status">Source preserved</span>
-          </div>
+    <div class="card-grid">
+      <article class="card os-card" id="download-macos" data-os="macos">
+        <div class="card-top">
           <h3>macOS 14+</h3>
-          <p class="card-sub">Swift · AppKit · WKWebView</p>
-          <p class="card-body" id="mac-note">Original reference Swift source preserved under Sources/Search/. Requires Xcode 16 on macOS.</p>
-          <div class="card-foot">
-            <a class="btn btn-secondary btn-block" id="mac-btn" href="https://github.com/Resolviaai/Unnamed-browser-Dynamic/tree/main/Sources/Search" target="_blank" rel="noopener noreferrer">Browse source</a>
-            <div class="hash" id="mac-sha" hidden></div>
-          </div>
-        </article>
-      </div>
-    </section>
+          <span class="badge" data-badge>Build from source</span>
+        </div>
+        <p class="os-badge" data-os-badge hidden>For your device</p>
+        <p class="engine">Original Search · Swift · AppKit · WKWebView</p>
+        <p class="card-body" data-note>Office Commun&rsquo;s original browser, preserved intact: reading mode, split view, a network-level ad blocker, keychain passwords and Chrome extensions on WebKit&rsquo;s own extension engine.</p>
+        <a class="btn secondary block" data-download href="#build-macos">Build instructions</a>
+        <div class="cmd">
+          <div class="cmd-head"><span>Build command</span><button class="copy-btn" type="button" data-copy="cmd-macos-card" aria-label="Copy the macOS build command">Copy</button></div>
+          <pre id="cmd-macos-card"><code>./build.sh</code></pre>
+        </div>
+        <p class="sha" data-sha hidden></p>
+      </article>
 
-    <section id="architecture" class="section container">
-      <div class="section-head">
-        <h2>Engineering principles</h2>
-        <p>Built native without a heavy web-based UI framework, keeping security defaults intact.</p>
-      </div>
-      <div class="grid-3">
-        <div class="feature">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
-          </svg>
-          <h3>Sandboxed by default</h3>
-          <p>WebView2 sandboxing on Windows and bubblewrap-isolated WebKitGTK 6.0 sessions on Linux. TLS errors fail closed.</p>
+      <article class="card os-card" id="download-windows" data-os="windows">
+        <div class="card-top">
+          <h3>Windows 11 x64</h3>
+          <span class="badge" data-badge>Build from source</span>
         </div>
-        <div class="feature">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="9"></circle>
-            <path d="M12 7v5l3 2"></path>
-          </svg>
-          <h3>Shared C++20 core</h3>
-          <p>Platform-independent policies and metrics live under <code>shared/</code> so Windows and Linux evolve from one source of truth.</p>
+        <p class="os-badge" data-os-badge hidden>For your device</p>
+        <p class="engine">C++20 · Win32 · Direct2D · WebView2</p>
+        <p class="card-body" data-note>The recovered C++20 port. It shares the privacy core with Linux and builds today with MSVC plus the WebView2 SDK — <code>windows\build.ps1</code> produces <code>windows\build\Search.exe</code>.</p>
+        <a class="btn secondary block" data-download href="#build-windows">Build instructions</a>
+        <div class="cmd">
+          <div class="cmd-head"><span>Build command</span><button class="copy-btn" type="button" data-copy="cmd-windows-card" aria-label="Copy the Windows build command">Copy</button></div>
+          <pre id="cmd-windows-card"><code>.\windows\build.ps1</code></pre>
         </div>
-        <div class="feature">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="3" y="11" width="18" height="10" rx="2"></rect>
-            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
-          </svg>
-          <h3>Credential hygiene</h3>
-          <p>Shared URL and search scrubbing prevents OAuth tokens, passwords, and bearer strings from leaking into history or search providers.</p>
-        </div>
-      </div>
-    </section>
+        <p class="sha" data-sha hidden></p>
+      </article>
 
-    <section id="build" class="section container">
-      <div class="section-head">
-        <h2>Build from source</h2>
-        <p>Verified commands from the repository documentation.</p>
+      <article class="card os-card" id="download-linux" data-os="linux">
+        <div class="card-top">
+          <h3>Linux x64</h3>
+          <span class="badge" data-badge>Prototype</span>
+        </div>
+        <p class="os-badge" data-os-badge hidden>For your device</p>
+        <p class="engine">C++20 · GTK4 · WebKitGTK 6.0</p>
+        <p class="card-body" data-note>A GTK4 prototype on your distro&rsquo;s WebKitGTK: separate in-memory session per window, HTTPS-only navigation. Downloads, pop-ups and web permissions are denied for now — not yet a daily driver.</p>
+        <a class="btn secondary block" data-download href="#build-linux">Build instructions</a>
+        <div class="cmd">
+          <div class="cmd-head"><span>Build command</span><button class="copy-btn" type="button" data-copy="cmd-linux-card" aria-label="Copy the Linux build commands">Copy</button></div>
+          <pre id="cmd-linux-card"><code>cmake -S linux -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/linux --parallel 2</code></pre>
+        </div>
+        <p class="sha" data-sha hidden></p>
+      </article>
+    </div>
+  </section>
+
+  <section id="why" class="section wrap" aria-labelledby="why-h">
+    <div class="section-head">
+      <p class="eyebrow">Why Dynamic</p>
+      <h2 id="why-h">Fewer features. Better priorities.</h2>
+      <p>The project&rsquo;s order is speed, low RAM and CPU, stability, then everything else.</p>
+    </div>
+    <div class="feature-grid">
+      <div class="feature">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true" focusable="false"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
+        <h3>Fast because it is native</h3>
+        <p>No bundled copy of Chromium to download, update and keep resident. Each build uses the engine its OS already ships — WebKit, WebView2 or WebKitGTK. On macOS, tabs also restore without loading every page at launch.</p>
       </div>
-      <div class="grid-2">
-        <div class="code-card">
-          <div class="code-head">
-            <span>Linux (Ubuntu 24.04)</span>
-            <button class="copy-btn" type="button" data-copy="cmd-linux">Copy</button>
-          </div>
-          <pre id="cmd-linux"><code>sudo apt-get install cmake ninja-build g++ pkg-config libgtk-4-dev libwebkitgtk-6.0-dev
+      <div class="feature">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="11" width="18" height="10" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+        <h3>Private by default</h3>
+        <p>No telemetry and no analytics. Windows and Linux share one privacy filter that keeps credential-bearing URLs out of history and search. On macOS, passwords live in the system keychain and are never filled in automatically.</p>
+      </div>
+      <div class="feature">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10z"></path><path d="M9 11.5l2 2 4-4.5"></path></svg>
+        <h3>Stable by restraint</h3>
+        <p>Sandbox and TLS policies are never weakened for speed, and sensitive pages are tested before features grow. The Windows and Linux builds move together through a shared C++20 core under <code>shared/</code>.</p>
+      </div>
+      <div class="feature">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><polyline points="16 18 22 12 16 6"></polyline><polyline points="8 6 2 12 8 18"></polyline></svg>
+        <h3>Free and open to inspect</h3>
+        <p>MIT-licensed source you can read, build and verify yourself. This page follows the same rules as the browser: plain HTML, CSS and JS, system fonts, no trackers and no external requests.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="build" class="section wrap" aria-labelledby="build-h">
+    <div class="section-head">
+      <p class="eyebrow">Build from source</p>
+      <h2 id="build-h">Build it yourself</h2>
+      <p>Run each block from the root of a cloned repository. Copy buttons included.</p>
+    </div>
+    <div class="build-grid">
+      <div class="code-card" id="build-windows">
+        <div class="code-head"><h3>Windows 11 x64</h3><button class="copy-btn" type="button" data-copy="cmd-windows" aria-label="Copy the Windows build command">Copy</button></div>
+        <pre id="cmd-windows"><code>.\windows\build.ps1</code></pre>
+        <p class="code-note">In PowerShell. Requires Visual Studio 2022 C++ tools, the Windows SDK and the WebView2 SDK 1.0.4443.33. Produces <code>windows\build\Search.exe</code>.</p>
+      </div>
+      <div class="code-card" id="build-macos">
+        <div class="code-head"><h3>macOS 14+</h3><button class="copy-btn" type="button" data-copy="cmd-macos" aria-label="Copy the macOS build commands">Copy</button></div>
+        <pre id="cmd-macos"><code>./build.sh
+swift run Search</code></pre>
+        <p class="code-note">Requires Xcode 16 / Swift 6. <code>./build.sh</code> assembles <code>build/Search.app</code>; your own build is not notarized, so first launch is right-click → Open.</p>
+      </div>
+      <div class="code-card wide" id="build-linux">
+        <div class="code-head"><h3>Linux (Ubuntu 24.04)</h3><button class="copy-btn" type="button" data-copy="cmd-linux" aria-label="Copy the Linux build commands">Copy</button></div>
+        <pre id="cmd-linux"><code>sudo apt-get install cmake ninja-build g++ pkg-config libgtk-4-dev libwebkitgtk-6.0-dev python3 dbus-daemon xvfb xauth desktop-file-utils
 cmake -S linux -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 cmake --build build/linux --parallel 2
-ctest --test-dir build/linux --output-on-failure</code></pre>
-        </div>
-        <div class="code-card">
-          <div class="code-head">
-            <span>Windows 11 x64</span>
-            <button class="copy-btn" type="button" data-copy="cmd-win">Copy</button>
-          </div>
-          <pre id="cmd-win"><code># Requires MSVC, Windows SDK, and WebView2 SDK 1.0.4443.33
-.\windows\build.ps1</code></pre>
-        </div>
+ctest --test-dir build/linux --output-on-failure
+./build/linux/dynamic-browser</code></pre>
+        <p class="code-note">Run as a normal user, never as root. Arch/CachyOS package equivalents are in <code>linux/README.md</code> in the repository. Keep your distro&rsquo;s WebKitGTK package up to date.</p>
       </div>
-    </section>
+    </div>
+  </section>
 
-    <section class="section container status-band">
-      <div class="status-row">
-        <div>
-          <strong>Linux CI status</strong>
-          <p class="muted" id="ci-summary">Ubuntu 24.04 GTK4 + WebKitGTK 6.0 build and isolated smoke test.</p>
-        </div>
-        <a id="ci-link" class="btn btn-ghost" href="https://github.com/Resolviaai/Unnamed-browser-Dynamic/actions/runs/52961471436" target="_blank" rel="noopener noreferrer">View CI run</a>
-      </div>
-    </section>
-  </main>
+  <section id="faq" class="section wrap" aria-labelledby="faq-h">
+    <div class="section-head">
+      <p class="eyebrow">FAQ</p>
+      <h2 id="faq-h">Straight answers</h2>
+    </div>
+    <div class="faq-list">
+      <details>
+        <summary>Can I just download it?</summary>
+        <p>When a release is tagged on GitHub, its binary, download link and SHA-256 checksum appear on the cards above automatically. Until then the honest option is building from source, so that is what the buttons offer — no placeholder download links.</p>
+      </details>
+      <details>
+        <summary>What is different on each system?</summary>
+        <p>macOS is Office Commun&rsquo;s original Search with its full feature set, preserved here. Windows is a C++20/WebView2 port that builds today and still needs full on-device verification. Linux is a GTK4/WebKitGTK prototype: each window gets a separate in-memory session, there is no saved-password vault, and permissions, pop-ups and downloads are denied for now.</p>
+      </details>
+      <details>
+        <summary>What data leaves my device?</summary>
+        <p>Dynamic&rsquo;s Windows and Linux builds have no telemetry, no analytics and no account sync of browsing data. The macOS original also has none of those; its optional iCloud sync is end-to-end encrypted in your own iCloud and covers tabs, pins, spaces and bookmarks — never passwords, history, cookies or private tabs. Search suggestions are off by default there.</p>
+      </details>
+      <details>
+        <summary>How do I verify a download?</summary>
+        <p>When a release binary is published, its card shows the SHA-256 from the release metadata. Compare it with <code>Get-FileHash .\Search.exe -Algorithm SHA256</code> on Windows or <code>sha256sum</code> on macOS/Linux before running anything.</p>
+      </details>
+      <details>
+        <summary>Why &ldquo;Search&rdquo; and &ldquo;Dynamic&rdquo;?</summary>
+        <p>Search is Office Commun&rsquo;s Mac browser. Dynamic is the continuation that carries it to Windows and Linux while preserving the original Swift source. The code is MIT-licensed (see LICENSE); &ldquo;Search&rdquo; and the app icon belong to Office Commun, so rename a fork before distributing it.</p>
+      </details>
+    </div>
+  </section>
+</main>
 
-  <footer class="footer container">
-    <span>Unnamed browser(Dynamic) · MIT License &amp; third-party notices preserved</span>
-    <span class="footer-links">
-      <a href="https://github.com/Resolviaai/Unnamed-browser-Dynamic/blob/main/HANDOFF.md" target="_blank" rel="noopener noreferrer">Handoff</a>
+<footer class="site-footer">
+  <div class="wrap footer-in">
+    <p>Search by Office Commun · Dynamic for Windows &amp; Linux · MIT License — see <a href="https://github.com/Resolviaai/Unnamed-browser-Dynamic/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">LICENSE</a>. Third-party notices are preserved in the repository.</p>
+    <nav class="footer-nav" aria-label="Footer">
+      <a href="https://github.com/Resolviaai/Unnamed-browser-Dynamic" target="_blank" rel="noopener noreferrer">GitHub repository</a>
+      <a href="https://github.com/Resolviaai/Unnamed-browser-Dynamic/releases" target="_blank" rel="noopener noreferrer">Releases</a>
       <a href="https://github.com/Resolviaai/Unnamed-browser-Dynamic/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">Security</a>
-      <a href="https://github.com/Resolviaai/Unnamed-browser-Dynamic/blob/main/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener noreferrer">Notices</a>
-    </span>
-  </footer>
+    </nav>
+  </div>
+</footer>
 
-  <script src="./app.js" defer></script>
+<div id="copy-status" class="visually-hidden" aria-live="polite"></div>
+<script src="./app.js" defer></script>
 </body>
 </html>

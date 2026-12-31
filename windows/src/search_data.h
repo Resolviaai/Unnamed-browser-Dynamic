@@ -227,6 +227,17 @@ struct SpaceStore {
         for (const auto& s : spaces) if (s.id == activeSpaceId) return &s;
         return spaces.empty() ? nullptr : &spaces.front();
     }
+    const Space* findById(std::wstring_view id) const {
+        for (const auto& s : spaces) if (s.id == id) return &s;
+        return nullptr;
+    }
+    // Switch the active space. False (and no change) for an unknown id, so a
+    // stale or forged id can never strand the UI on a space that does not exist.
+    bool activate(std::wstring_view id) {
+        if (!findById(id)) return false;
+        activeSpaceId = std::wstring(id);
+        return true;
+    }
     bool removeById(std::wstring_view id) {
         size_t before = spaces.size();
         spaces.erase(std::remove_if(spaces.begin(), spaces.end(),

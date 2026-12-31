@@ -455,6 +455,7 @@ static void SyncChromeAndLayout();
 static void RebuildChromeState();
 static void KickAnimation();
 static void SelectTab(int idx);
+static void SwitchToSpace(const std::wstring& spaceId, bool force = false);
 static int CreateTab(bool isPrivate, const std::wstring& url,
                      ICoreWebView2NewWindowRequestedEventArgs* popup = nullptr,
                      ICoreWebView2Deferral* deferral = nullptr,
@@ -2239,7 +2240,7 @@ static void HandleInternalMessage(Tab* t, ICoreWebView2WebMessageReceivedEventAr
         }
         std::wstring norm = search::IsInternalUrl(rawUrl)
             ? rawUrl
-            : search::NormalizeAddress(rawUrl, g_prefs.searchEngine, g_prefs.searchCustom, g_prefs.privacyHttpsFirst);
+            : search::NormalizeAddress(rawUrl, g_prefs.searchEngine, g_prefs.searchCustom, g_prefs.privacyHttpsFirst, g_permissions.listHttpAllowedHosts());
         if (!IsSafeOpenUrlScheme(norm)) return;
         if (search::IsInternalUrl(norm)) {
             std::wstring route, page;
@@ -2259,7 +2260,7 @@ static void HandleInternalMessage(Tab* t, ICoreWebView2WebMessageReceivedEventAr
             ScheduleSessionSave();
         }
     } else if (type == "addBookmark") {
-        std::wstring url = search::NormalizeAddress(msg.getWStr("url"), g_prefs.searchEngine, g_prefs.searchCustom, g_prefs.privacyHttpsFirst);
+        std::wstring url = search::NormalizeAddress(msg.getWStr("url"), g_prefs.searchEngine, g_prefs.searchCustom, g_prefs.privacyHttpsFirst, g_permissions.listHttpAllowedHosts());
         if (g_bookmarks.add(msg.getWStr("title"), url)) {
             SaveBookmarks();
             g_chrome.bookmarkPulseTrigger++;
@@ -2320,14 +2321,18 @@ static void HandleInternalMessage(Tab* t, ICoreWebView2WebMessageReceivedEventAr
         SaveSpaces(); RefreshTheme(); SyncChromeAndLayout();
         HydrateInternalTab(t, L"Space added");
     } else if (type == "switchSpace") {
-        g_spaces.activeSpaceId = msg.getWStr("id");
-        SaveSpaces(); RefreshTheme(); SyncChromeAndLayout();
+        SwitchToSpace(msg.getWStr("id"));
         HydrateInternalTab(t);
     } else if (type == "deleteSpace") {
         std::wstring id = msg.getWStr("id");
-        g_spaces.removeById(id);
+        const bool wasActive = (id == g_spaces.activeSpaceId);
+        g_spaces.removeById(id); // ensureDefault() re-points activeSpaceId if needed
+        // Keep the deleted space's tabs reachable in the now-active space.
+        for (auto& tab : g_tabs)
+            if (tab->spaceId == id) tab->spaceId = g_spaces.activeSpaceId;
         g_tabGroups.removeSpace(id);
-        SaveSpaces(); RefreshTheme(); SyncChromeAndLayout();
+        if (wasActive) SwitchToSpace(g_spaces.activeSpaceId, true);
+        else { SaveSpaces(); RefreshTheme(); SyncChromeAndLayout(); }
         HydrateInternalTab(t, L"Space removed");
     } else if (type == "createProfile") {
         auto& p = g_profiles.create(msg.getWStr("name"), std::clamp(msg.getInt("colour", 1), 0, 5));
@@ -2642,10 +2647,11 @@ static void AttachHandlers(Tab* t) {
                         tab->phishVisible = false;
                     }
 
-                    // 2. Ignore historical automatic fallback permissions. Keep loopback local.
+                    // 2. HTTPS-first, except loopback and hosts the user chose to
+                    // keep on http (#671). Never a silent https:// -> http:// retry.
                     if (g_prefs.privacyHttpsFirst &&
-                        search::isHttpsUpgradeCandidate(orig, true)) {
-                        std::wstring up = search::upgradeToHttps(orig, true);
+                        search::isHttpsUpgradeCandidate(orig, g_permissions.listHttpAllowedHosts(), true)) {
+                        std::wstring up = search::upgradeToHttps(orig, g_permissions.listHttpAllowedHosts(), true);
                         if (up != orig) {
                             args->put_Cancel(TRUE);
                             tab->webview->Navigate(up.c_str());
@@ -3309,6 +3315,36 @@ static void SelectTab(int idx) {
     KickAnimation();
 }
 
+// Switch spaces for real: set the active space AND activate a tab that belongs
+// to it. Only setting activeSpaceId left the previous space's tab active and
+// visible (IsTabInVisibleSpace exempts the active tab), so the page never
+// changed even though the sidebar list did — "spaces sometimes don't switch".
+static void SwitchToSpace(const std::wstring& spaceId, bool force) {
+    const bool wasActive = (spaceId == g_spaces.activeSpaceId);
+    if (!g_spaces.activate(spaceId)) return;
+    if (wasActive && !force) return; // already here: clicking the current space is a no-op
+    if (!g_prefs.spacesEnabled) {
+        SaveSpaces(); RefreshTheme(); SyncChromeAndLayout();
+        return;
+    }
+    SaveSpaces(); RefreshTheme();
+    // A split partner from the previous space does not follow the switch.
+    if (g_splitTabId >= 0) {
+        Tab* sec = FindTab(g_splitTabId);
+        if (sec && !sec->pinned && !sec->isPrivate && sec->spaceId != spaceId)
+            g_splitTabId = -1;
+    }
+    // Prefer this space's own first tab, then any tab visible in every space
+    // (pinned/private), otherwise start with a blank tab in the new space.
+    for (int i = 0; i < (int)g_tabs.size(); ++i) {
+        if (g_tabs[i]->spaceId == spaceId) { SelectTab(i); return; }
+    }
+    for (int i = 0; i < (int)g_tabs.size(); ++i) {
+        if (IsTabInVisibleSpace(g_tabs[i].get())) { SelectTab(i); return; }
+    }
+    CreateTab(false, L"about:blank"); // stamps the new active spaceId; selects itself
+}
+
 static void OpenInternalPage(const std::wstring& route, const std::wstring& page) {
     for (int i = 0; i < (int)g_tabs.size(); ++i) {
         if (g_tabs[i]->isInternal && g_tabs[i]->internalRoute == route) {
@@ -3334,7 +3370,7 @@ static void NavigateActive(const std::wstring& raw) {
     }
     if (raw == L"back:") { if (t->webview) t->webview->GoBack(); return; }
     if (raw == L"fwd:") { if (t->webview) t->webview->GoForward(); return; }
-    std::wstring target = search::NormalizeAddress(raw, g_prefs.searchEngine, g_prefs.searchCustom, g_prefs.privacyHttpsFirst);
+    std::wstring target = search::NormalizeAddress(raw, g_prefs.searchEngine, g_prefs.searchCustom, g_prefs.privacyHttpsFirst, g_permissions.listHttpAllowedHosts());
     g_addrEditing = false;
     HideSuggestOverlay();
     if (search::IsInternalUrl(target)) {
@@ -4361,7 +4397,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (hit.kind == HK::NewTab) {
             HandleCommand(CMD_NEW_TAB);
         } else if (hit.kind == HK::SpaceDot) {
-            g_spaces.activeSpaceId = hit.extra; SaveSpaces(); RefreshTheme(); SyncChromeAndLayout();
+            SwitchToSpace(hit.extra);
         } else if (hit.kind == HK::BookmarksBarItem) {
             NavigateActive(hit.extra);
         } else if (hit.kind == HK::BmOverflow) {
@@ -4750,7 +4786,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int) {
                     RebuildQuickItems(); InvalidateRect(g_hwnd, nullptr, FALSE);
                     continue;
                 }
-            } else if (msg.message == WM_CHAR && msg.wParam >= 32 && !(GetKeyState(VK_CONTROL) & 0x8000)) {
+            } else if (msg.message == WM_CHAR && msg.wParam >= 32 && !(GetKeyState(VK_CONTROL) & 0x8000) && !(GetKeyState(VK_MENU) & 0x8000)) {
                 g_chrome.quickQuery.push_back((wchar_t)msg.wParam);
                 g_chrome.quickSelected = 0; g_chrome.quickScrollOffset = 0;
                 RebuildQuickItems(); InvalidateRect(g_hwnd, nullptr, FALSE);

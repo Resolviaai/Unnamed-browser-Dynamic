@@ -657,19 +657,28 @@ inline std::wstring upgradeToHttps(std::wstring_view url, bool skipLocal = true)
     return L"https://" + std::wstring(url.substr(7));
 }
 
+// True when host (or a parent domain of it, ignoring a leading www.) is on the
+// never-upgrade-to-https list (#671: hosts that only work over plain http).
+inline bool IsHttpExceptionHost(std::wstring_view host,
+                                const std::vector<std::wstring>& httpExceptions) {
+    std::wstring bare = ToLowerCopy(host);
+    if (bare.starts_with(L"www.")) bare.erase(0, 4);
+    for (const auto& ex : httpExceptions) {
+        std::wstring exLow = ToLowerCopy(ex);
+        if (exLow.starts_with(L"www.")) exLow.erase(0, 4);
+        if (!exLow.empty() && (bare == exLow || bare.ends_with(L"." + exLow)))
+            return true;
+    }
+    return false;
+}
+
 inline std::wstring upgradeToHttps(std::wstring_view url,
                                    const std::vector<std::wstring>& httpExceptions,
                                    bool skipLocal = true) {
     if (!StartsWithIgnoreCaseAscii(url, L"http://")) return std::wstring(url);
     std::wstring host = HostOfUrl(url);
     if (skipLocal && IsLoopbackHost(host)) return std::wstring(url);
-    for (const auto& ex : httpExceptions) {
-        std::wstring exLow = ToLowerCopy(ex);
-        if (exLow.starts_with(L"www.")) exLow.erase(0, 4);
-        std::wstring bare = host.starts_with(L"www.") ? host.substr(4) : host;
-        if (!exLow.empty() && (bare == exLow || bare.ends_with(L"." + exLow)))
-            return std::wstring(url);
-    }
+    if (IsHttpExceptionHost(host, httpExceptions)) return std::wstring(url);
     return L"https://" + std::wstring(url.substr(7));
 }
 
@@ -681,6 +690,15 @@ inline std::wstring downgradeToHttp(std::wstring_view url) {
 inline bool isHttpsUpgradeCandidate(std::wstring_view url, bool skipLocal = true) noexcept {
     if (!StartsWithIgnoreCaseAscii(url, L"http://")) return false;
     return !(skipLocal && IsLoopbackHost(HostOfUrl(url)));
+}
+
+inline bool isHttpsUpgradeCandidate(std::wstring_view url,
+                                    const std::vector<std::wstring>& httpExceptions,
+                                    bool skipLocal = true) {
+    if (!StartsWithIgnoreCaseAscii(url, L"http://")) return false;
+    std::wstring host = HostOfUrl(url);
+    if (skipLocal && IsLoopbackHost(host)) return false;
+    return !IsHttpExceptionHost(host, httpExceptions);
 }
 
 inline bool IsLikelyDirectUrl(std::wstring_view input) {
@@ -729,7 +747,8 @@ inline bool IsLikelyDirectUrl(std::wstring_view input) {
 inline std::wstring NormalizeAddress(std::wstring_view input,
                                      const std::wstring& engineId = L"google",
                                      const std::wstring& customTemplate = L"",
-                                     bool httpsFirst = true) {
+                                     bool httpsFirst = true,
+                                     const std::vector<std::wstring>& httpExceptions = {}) {
     while (!input.empty() && std::iswspace(input.front())) input.remove_prefix(1);
     while (!input.empty() && std::iswspace(input.back())) input.remove_suffix(1);
     if (input.empty() || EqualsIgnoreCaseAscii(input, L"about:blank")) return L"about:blank";
@@ -737,14 +756,14 @@ inline std::wstring NormalizeAddress(std::wstring_view input,
     if (EqualsIgnoreCaseAscii(s, L"chrome://extensions")) return L"search://settings/extensions";
     if (StartsWithIgnoreCaseAscii(s, L"search://")) return s;
     if (StartsWithIgnoreCaseAscii(s, L"http://"))
-        return httpsFirst ? upgradeToHttps(s, true) : s;
+        return httpsFirst ? upgradeToHttps(s, httpExceptions, true) : s;
     if (StartsWithIgnoreCaseAscii(s, L"https://") || StartsWithIgnoreCaseAscii(s, L"file://"))
         return s;
 
     if (!IsUnsafePseudoScheme(s) && IsLikelyDirectUrl(s)) {
         std::wstring host = HostOfUrl(s);
-        bool isLocal = IsLoopbackHost(host);
-        return (isLocal ? L"http://" : L"https://") + s;
+        bool stayHttp = IsLoopbackHost(host) || IsHttpExceptionHost(host, httpExceptions);
+        return (stayHttp ? L"http://" : L"https://") + s;
     }
 
     return ApplySearchTemplate(EngineTemplate(engineId, customTemplate), s);

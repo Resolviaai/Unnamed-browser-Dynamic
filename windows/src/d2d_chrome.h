@@ -523,7 +523,7 @@ public:
             float cy = stripH * 0.5f;
             float x = 10.0f + 34.0f + 56.0f;
             float aw = (std::min)(280.0f, (std::max)(140.0f, dipW * 0.24f));
-            m.addrPillRect = D2D1::RectF(x, cy - 14.0f, x + aw, cy + 14.0f);
+            m.addrPillRect = D2D1::RectF(x, cy - 13.0f, x + aw, cy + 13.0f);
             float trailReserve = (!st.activeIsBlank && !st.activeInternal && !st.addrEditing) ? 46.0f : 26.0f;
             m.addrEditRect = D2D1::RectF(m.addrPillRect.left + 10.0f, m.addrPillRect.top + 4.0f,
                                          (std::max)(m.addrPillRect.left + 11.0f, m.addrPillRect.right - trailReserve),
@@ -533,7 +533,7 @@ public:
         if (prefs.bookmarksBar) {
             float bh = 28.0f;
             m.bmBarRect = D2D1::RectF(m.stageRect.left, m.stageRect.top, m.stageRect.right, m.stageRect.top + bh);
-            m.stageRect.top += bh + (m.cards ? 4.0f : 0.0f);
+            m.stageRect.top += bh + (m.cards ? 2.0f : 0.0f);
         }
 
         D2D1_RECT_F inner = m.stageRect;
@@ -1289,7 +1289,7 @@ private:
         target_->PushAxisAlignedClip(sr, D2D1_ANTIALIAS_MODE_ALIASED);
         const float pad = search_ui::kSidePadding;
         const float door = search_ui::kDoorSize;
-        const float navY = 13.0f;
+        const float navY = 11.0f; // doors 26px: 11..37, address pill starts at kStripHeight (44)
         const float sideW = sr.right - sr.left;
         const bool narrow = (sideW < 156.0f); // Design.swift compact icon-strip mode
 
@@ -2134,7 +2134,7 @@ private:
 
         float rowH = 34.0f;
         float bh = 48.0f + visRows * rowH + 10.0f;
-        float top = r.top + 52.0f + (1.0f - a) * -8.0f;
+        float top = r.top + search_ui::kStripHeight + (1.0f - a) * -8.0f;
         D2D1_RECT_F card = D2D1::RectF(cx - bw * 0.5f, top, cx + bw * 0.5f, top + bh);
         fillRound(card, 12.0f, th.ground, a);
         strokeRound(card, 12.0f, th.hairline, 1.2f, a);

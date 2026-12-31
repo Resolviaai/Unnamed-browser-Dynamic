@@ -145,6 +145,31 @@ int main() {
         CHECK(search::upgradeToHttps(L"http://sub.legacy.example.org/", exceptions) == L"http://sub.legacy.example.org/");
         CHECK(search::upgradeToHttps(L"http://other.example.org/", exceptions) == L"https://other.example.org/");
         CHECK(search::downgradeToHttp(L"https://example.org/p") == L"http://example.org/p");
+
+        // #671: exception hosts stay on http through BOTH typed-address normalization paths.
+        CHECK(NormalizeAddress(L"http://legacy.example.org/page", L"google", L"", true, exceptions) == L"http://legacy.example.org/page");
+        CHECK(NormalizeAddress(L"legacy.example.org/page", L"google", L"", true, exceptions) == L"http://legacy.example.org/page");
+        CHECK(NormalizeAddress(L"sub.legacy.example.org/", L"google", L"", true, exceptions) == L"http://sub.legacy.example.org/");
+        CHECK(NormalizeAddress(L"other.example.org/", L"google", L"", true, exceptions) == L"https://other.example.org/");
+        CHECK(!search::isHttpsUpgradeCandidate(L"http://legacy.example.org/", exceptions));
+        CHECK(search::isHttpsUpgradeCandidate(L"http://other.example.org/", exceptions));
+        CHECK(search::IsHttpExceptionHost(L"WWW.Legacy.Example.Org", exceptions));
+        CHECK(!search::IsHttpExceptionHost(L"notlegacy.example.org", exceptions));
+    }
+
+    // 4b. SpaceStore activation (spaces must switch deterministically; unknown ids never strand the UI)
+    {
+        search::SpaceStore spaces;
+        spaces.ensureDefault();
+        CHECK(spaces.spaces.size() == 2);
+        CHECK(spaces.activate(L"00000000-0000-0000-0000-000000000002"));
+        CHECK(spaces.activeSpaceId == L"00000000-0000-0000-0000-000000000002");
+        CHECK(!spaces.activate(L"no-such-space"));
+        CHECK(spaces.activeSpaceId == L"00000000-0000-0000-0000-000000000002");
+        CHECK(spaces.findById(L"00000000-0000-0000-0000-000000000001") != nullptr);
+        CHECK(spaces.findById(L"nope") == nullptr);
+        CHECK(spaces.removeById(L"00000000-0000-0000-0000-000000000002"));
+        CHECK(spaces.activeSpaceId == L"00000000-0000-0000-0000-000000000001");
     }
 
     // 5. Preferences roundtrip, validation, clamping
