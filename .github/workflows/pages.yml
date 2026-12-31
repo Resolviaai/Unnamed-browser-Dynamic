@@ -1,0 +1,95 @@
+name: GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+  release:
+    types:
+      - published
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    # Private repos on GitHub Free do not support Pages.
+    # Set repository variable ENABLE_PAGES=true after upgrading to Pro/Team or making the repo public.
+    if: github.event_name == 'workflow_dispatch' || vars.ENABLE_PAGES == 'true'
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Update docs/releases.json from repository and latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import datetime, json, os, pathlib, urllib.request
+
+          repo = os.environ["REPO"]
+          sha = os.environ["SHA"][:7]
+          version = pathlib.Path("VERSION").read_text(encoding="utf-8").strip()
+          meta_path = pathlib.Path("docs/releases.json")
+          meta = json.loads(meta_path.read_text(encoding="utf-8"))
+          meta["version"] = version
+          meta["commit"] = sha
+          meta["updatedAt"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          meta["repository"] = f"https://github.com/{repo}"
+          meta["releaseUrl"] = f"https://github.com/{repo}/releases"
+
+          req = urllib.request.Request(
+              f"https://api.github.com/repos/{repo}/releases/latest",
+              headers={
+                  "Accept": "application/vnd.github+json",
+                  "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+                  "User-Agent": "dynamic-pages-workflow",
+              },
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  rel = json.loads(resp.read().decode("utf-8"))
+              meta["releaseTag"] = rel.get("tag_name")
+              meta["releaseUrl"] = rel.get("html_url", meta["releaseUrl"])
+              for asset in rel.get("assets", []):
+                  name = asset.get("name", "").lower()
+                  url = asset.get("browser_download_url")
+                  digest = asset.get("digest")
+                  if isinstance(digest, str) and digest.startswith("sha256:"):
+                      digest = digest.split(":", 1)[1]
+                  else:
+                      digest = None
+                  if name.endswith((".exe", ".msi", "-windows-x64.zip")):
+                      meta["platforms"]["windows"]["downloadUrl"] = url
+                      meta["platforms"]["windows"]["sha256"] = digest
+                      meta["platforms"]["windows"]["status"] = "release-ready"
+                  elif name.endswith((".appimage", ".deb", ".tar.gz", "-linux-x64.zip")):
+                      meta["platforms"]["linux"]["downloadUrl"] = url
+                      meta["platforms"]["linux"]["sha256"] = digest
+                      meta["platforms"]["linux"]["status"] = "release-ready"
+          except Exception as exc:
+              print(f"No published release fetched ({exc}); keeping source/CI links.")
+
+          meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+          PY
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+      - id: deployment
+        uses: actions/deploy-pages@v4

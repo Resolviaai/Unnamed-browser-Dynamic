@@ -1,0 +1,36 @@
+name: Bug report
+description: Report a crash, rendering issue, or regression on Windows or Linux
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Never paste passwords, cookies, OAuth tokens, API keys, or personal browser profiles into an issue.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Windows 11 x64
+        - Linux (Wayland)
+        - Linux (X11)
+        - macOS 14+
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: Version or commit SHA
+      placeholder: "e.g. 233c70e / v1.0.31"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Click ...
+        3. Observed result vs expected result
+    validations:
+      required: true

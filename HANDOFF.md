@@ -51,6 +51,15 @@ There was a newer Windows R4 release before cleanup. Its historical SHA-256 is `
 
 Earlier review sampled all eight public YouTube references, without exhaustive frame extraction. Video IDs were JoIGne3SQkw, DfiDkDNOo5A, Noo53DT3g1s, hCbfJfKT8vg, MC3QF0idoHM, AsNGsUZAew8, 4ORksUeiNnU and 4IHx0_6QDoA. Use the source for measurements and exclude other browsers in comparison footage. Favor synthetic mail, calendar, documents, search, video and developer workloads. Earlier history analysis was partial. Do not upload real profile data.
 
+## Pending uncommitted additions (31 December 2026)
+
+Created on disk in `C:\CODE\search-browser\Dynamic` (not yet committed/pushed because the previous chat's terminal CWD `Downloads\search browser` was removed):
+
+- **GitHub Pages download site (`docs/`):** `index.html`, `styles.css`, `app.js`, `releases.json`, `.nojekyll`. Dark/light neutral UI, OS detection, copyable build commands, zero fake download links (shows build instructions until a tagged release publishes binaries).
+- **Auto-updating Pages workflow (`.github/workflows/pages.yml`):** Refreshes `docs/releases.json` from `VERSION`, `GITHUB_SHA`, and the latest GitHub Release (with SHA-256 digests) on every push to `main` or published release. Guarded by `vars.ENABLE_PAGES == 'true'` so private repos on GitHub Free do not fail pushes; see [OPEN-SOURCE-CHECKLIST.md](OPEN-SOURCE-CHECKLIST.md).
+- **Open-source readiness kit (repo stays PRIVATE):** `.github/ISSUE_TEMPLATE/bug_report.yml`, `.github/ISSUE_TEMPLATE/feature_request.yml`, `.github/pull_request_template.md`, and [OPEN-SOURCE-CHECKLIST.md](OPEN-SOURCE-CHECKLIST.md).
+- **Shared layout tokens (`shared/tokens.hpp`):** Pure C++20 metrics and motion constants extracted from `windows/src/design_tokens.h` (zero OS includes). Not yet `#include`d in `windows/src/design_tokens.h` or `linux/main.cpp` — wire and compile-verify on the next session with a live terminal/CI.
+
 ## Suggested next agent instruction
 
 Read this handoff, inspect the latest Linux CI run, repair any build or runtime failure, run isolated acceptance checks and record actual results before expanding features. Restore missing Windows UI fixes from source and specifications. Preserve every working build and update this document and the regression matrix with evidence.

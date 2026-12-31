@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unnamed browser(Dynamic) — Minimal native browser</title>
+  <meta name="description" content="A lightweight, minimal, security-first native desktop browser for Windows and Linux built in C++20.">
+  <meta name="color-scheme" content="dark light">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="#top">
+        <svg class="brand-mark" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="3" width="18" height="18" rx="5"></rect>
+          <path d="M9 8.5v7"></path>
+          <path d="M13 8.5h2a2.5 2.5 0 0 1 0 5h-2"></path>
+          <path d="M13 8.5v7"></path>
+        </svg>
+        <span>Unnamed browser<span class="brand-sub">(Dynamic)</span></span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="#download">Download</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#build">Build</a>
+        <a id="nav-repo" href="https://github.com/Resolviaai/Unnamed-browser-Dynamic" target="_blank" rel="noopener noreferrer">Source</a>
+        <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle color theme" title="Toggle theme">
+          <svg id="icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
+          </svg>
+          <svg id="icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero container">
+      <div class="pill" id="version-pill">
+        <span class="dot"></span>
+        <span id="meta-version">v1.0.31</span>
+        <span class="sep">·</span>
+        <span id="meta-channel">Experimental</span>
+        <span class="sep">·</span>
+        <code id="meta-commit">233c70e</code>
+      </div>
+      <h1>Quiet speed for Windows and Linux.</h1>
+      <p class="lead">
+        A minimal, native C++20 desktop browser focused on low memory use, fast startup, strict isolation, and one shared core that keeps Windows and Linux moving together.
+      </p>
+      <div class="hero-actions">
+        <a id="primary-cta" class="btn btn-primary" href="#download">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3v12"></path>
+            <path d="M7 10l5 5 5-5"></path>
+            <path d="M5 20h14"></path>
+          </svg>
+          <span id="primary-cta-label">Choose platform</span>
+        </a>
+        <a class="btn btn-ghost" href="https://github.com/Resolviaai/Unnamed-browser-Dynamic" target="_blank" rel="noopener noreferrer">
+          View repository
+        </a>
+      </div>
+      <p class="meta-line" id="meta-updated">Last synced from main branch metadata.</p>
+    </section>
+
+    <section id="download" class="section container">
+      <div class="section-head">
+        <h2>Downloads</h2>
+        <p>Updates automatically whenever a new commit lands on <code>main</code> or a release is published.</p>
+      </div>
+      <div class="grid-3">
+        <article class="card" id="card-windows">
+          <div class="card-top">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="14" rx="2"></rect>
+              <path d="M8 20h8M12 18v2"></path>
+            </svg>
+            <span class="status status-amber" id="win-status">Source ready</span>
+          </div>
+          <h3>Windows 11 x64</h3>
+          <p class="card-sub">Win32 · Direct2D · DirectWrite · WebView2</p>
+          <p class="card-body" id="win-note">Hardened source committed. Release binary requires WebView2 SDK 1.0.4443.33 and MSVC build.</p>
+          <div class="card-foot">
+            <a class="btn btn-secondary btn-block" id="win-btn" href="#build">Build instructions</a>
+            <div class="hash" id="win-sha" hidden></div>
+          </div>
+        </article>
+
+        <article class="card" id="card-linux">
+          <div class="card-top">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="4 17 10 11 4 5"></polyline>
+              <line x1="12" y1="19" x2="20" y2="19"></line>
+            </svg>
+            <span class="status status-emerald" id="linux-status">CI passing</span>
+          </div>
+          <h3>Linux x64</h3>
+          <p class="card-sub">C++20 · GTK4 · WebKitGTK 6.0</p>
+          <p class="card-body" id="linux-note">Sandboxed Ubuntu 24.04 build and smoke test passing in CI. Build from source or use tagged release artifacts.</p>
+          <div class="card-foot">
+            <a class="btn btn-secondary btn-block" id="linux-btn" href="#build">Build instructions</a>
+            <div class="hash" id="linux-sha" hidden></div>
+          </div>
+        </article>
+
+        <article class="card" id="card-macos">
+          <div class="card-top">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="4" y="4" width="16" height="16" rx="4"></rect>
+              <circle cx="12" cy="12" r="3"></circle>
+            </svg>
+            <span class="status" id="mac-status">Source preserved</span>
+          </div>
+          <h3>macOS 14+</h3>
+          <p class="card-sub">Swift · AppKit · WKWebView</p>
+          <p class="card-body" id="mac-note">Original reference Swift source preserved under Sources/Search/. Requires Xcode 16 on macOS.</p>
+          <div class="card-foot">
+            <a class="btn btn-secondary btn-block" id="mac-btn" href="https://github.com/Resolviaai/Unnamed-browser-Dynamic/tree/main/Sources/Search" target="_blank" rel="noopener noreferrer">Browse source</a>
+            <div class="hash" id="mac-sha" hidden></div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section id="architecture" class="section container">
+      <div class="section-head">
+        <h2>Engineering principles</h2>
+        <p>Built native without a heavy web-based UI framework, keeping security defaults intact.</p>
+      </div>
+      <div class="grid-3">
+        <div class="feature">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+          </svg>
+          <h3>Sandboxed by default</h3>
+          <p>WebView2 sandboxing on Windows and bubblewrap-isolated WebKitGTK 6.0 sessions on Linux. TLS errors fail closed.</p>
+        </div>
+        <div class="feature">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"></circle>
+            <path d="M12 7v5l3 2"></path>
+          </svg>
+          <h3>Shared C++20 core</h3>
+          <p>Platform-independent policies and metrics live under <code>shared/</code> so Windows and Linux evolve from one source of truth.</p>
+        </div>
+        <div class="feature">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="11" width="18" height="10" rx="2"></rect>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+          </svg>
+          <h3>Credential hygiene</h3>
+          <p>Shared URL and search scrubbing prevents OAuth tokens, passwords, and bearer strings from leaking into history or search providers.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="build" class="section container">
+      <div class="section-head">
+        <h2>Build from source</h2>
+        <p>Verified commands from the repository documentation.</p>
+      </div>
+      <div class="grid-2">
+        <div class="code-card">
+          <div class="code-head">
+            <span>Linux (Ubuntu 24.04)</span>
+            <button class="copy-btn" type="button" data-copy="cmd-linux">Copy</button>
+          </div>
+          <pre id="cmd-linux"><code>sudo apt-get install cmake ninja-build g++ pkg-config libgtk-4-dev libwebkitgtk-6.0-dev
+cmake -S linux -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build build/linux --parallel 2
+ctest --test-dir build/linux --output-on-failure</code></pre>
+        </div>
+        <div class="code-card">
+          <div class="code-head">
+            <span>Windows 11 x64</span>
+            <button class="copy-btn" type="button" data-copy="cmd-win">Copy</button>
+          </div>
+          <pre id="cmd-win"><code># Requires MSVC, Windows SDK, and WebView2 SDK 1.0.4443.33
+.\windows\build.ps1</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="section container status-band">
+      <div class="status-row">
+        <div>
+          <strong>Linux CI status</strong>
+          <p class="muted" id="ci-summary">Ubuntu 24.04 GTK4 + WebKitGTK 6.0 build and isolated smoke test.</p>
+        </div>
+        <a id="ci-link" class="btn btn-ghost" href="https://github.com/Resolviaai/Unnamed-browser-Dynamic/actions/runs/52961471436" target="_blank" rel="noopener noreferrer">View CI run</a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer container">
+    <span>Unnamed browser(Dynamic) · MIT License &amp; third-party notices preserved</span>
+    <span class="footer-links">
+      <a href="https://github.com/Resolviaai/Unnamed-browser-Dynamic/blob/main/HANDOFF.md" target="_blank" rel="noopener noreferrer">Handoff</a>
+      <a href="https://github.com/Resolviaai/Unnamed-browser-Dynamic/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">Security</a>
+      <a href="https://github.com/Resolviaai/Unnamed-browser-Dynamic/blob/main/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener noreferrer">Notices</a>
+    </span>
+  </footer>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>

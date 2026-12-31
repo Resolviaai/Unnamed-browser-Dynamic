@@ -1,0 +1,24 @@
+name: Feature request
+description: Propose a change aligned with minimal, fast Windows and Linux parity
+labels: [enhancement]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What should change?
+    validations:
+      required: true
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Affected platforms
+      options:
+        - label: Shared C++20 core (`shared/`)
+        - label: Windows (`windows/src/`)
+        - label: Linux (`linux/`)
+        - label: Documentation / GitHub Pages (`docs/`)
+  - type: textarea
+    id: perf
+    attributes:
+      label: Memory / CPU / security impact
+      description: Note any background timers, new permissions, network requests, or storage changes.

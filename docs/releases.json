@@ -1,0 +1,42 @@
+{
+  "name": "Unnamed browser(Dynamic)",
+  "version": "1.0.31",
+  "channel": "experimental",
+  "commit": "233c70e",
+  "updatedAt": "2026-12-31T12:05:40Z",
+  "repository": "https://github.com/Resolviaai/Unnamed-browser-Dynamic",
+  "visibility": "private",
+  "releaseTag": null,
+  "releaseUrl": "https://github.com/Resolviaai/Unnamed-browser-Dynamic/releases",
+  "ci": {
+    "linuxStatus": "passing",
+    "linuxRunUrl": "https://github.com/Resolviaai/Unnamed-browser-Dynamic/actions/runs/52961471436",
+    "windowsStatus": "sdk-required"
+  },
+  "platforms": {
+    "windows": {
+      "label": "Windows 11 x64",
+      "engine": "Win32 · Direct2D · WebView2",
+      "status": "source-only",
+      "downloadUrl": null,
+      "sha256": null,
+      "note": "Hardened source committed. Release binary requires WebView2 SDK 1.0.4443.33 and MSVC build."
+    },
+    "linux": {
+      "label": "Linux x64",
+      "engine": "C++20 · GTK4 · WebKitGTK 6.0",
+      "status": "ci-verified",
+      "downloadUrl": null,
+      "sha256": null,
+      "note": "Sandboxed Ubuntu 24.04 build and smoke test passing in CI. Build from source or download release artifact once tagged."
+    },
+    "macos": {
+      "label": "macOS 14+",
+      "engine": "Swift · AppKit · WKWebView",
+      "status": "upstream-preserved",
+      "downloadUrl": null,
+      "sha256": null,
+      "note": "Reference Swift sources preserved in Sources/Search/. Requires Xcode 16 / macOS to build."
+    }
+  }
+}
