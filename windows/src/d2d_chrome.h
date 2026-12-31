@@ -268,7 +268,9 @@ public:
     void resize(UINT w, UINT h) {
         if (w == 0 || h == 0) return; // SIZE_MINIMIZED guard
         if (target_) {
-            target_->Resize(D2D1::SizeU(w, h));
+            const auto size = target_->GetPixelSize();
+            if (size.width == w && size.height == h) return;
+            if (FAILED(target_->Resize(D2D1::SizeU(w, h)))) discardTarget();
             gradCacheValid_ = false;
         }
     }
@@ -301,7 +303,10 @@ public:
         target_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
         UINT dpi = GetDpiForWindow(hwnd_);
         if (dpi > 0) target_->SetDpi((float)dpi, (float)dpi);
-        target_->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), brush_.GetAddressOf());
+        if (FAILED(target_->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), brush_.GetAddressOf()))) {
+            discardTarget();
+            return false;
+        }
         gradCacheValid_ = false;
         return true;
     }

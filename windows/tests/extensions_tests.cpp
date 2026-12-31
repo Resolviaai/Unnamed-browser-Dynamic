@@ -211,6 +211,38 @@ int main() {
         CHECK(meta.permissions[1] == L"tabs");
         CHECK(meta.permissions[2] == L"https://*.example.com/*");
 
+        // Installer accepts bounded, readable MV3 reviews, never CRX or hidden scopes.
+        std::wstring grants;
+        CHECK(search::reviewableExtension(meta, grants));
+        CHECK(grants.find(L"https://*.example.com/*") != std::wstring::npos);
+        CHECK(!search::isLocalManifest(mv3Dir / L"addon.crx"));
+        CHECK(!search::isLocalManifest(fs::path(L"manifest.json")));
+        CHECK(!search::isLocalManifest(fs::path(L"\\\\server\\share\\manifest.json")));
+        const auto scopes = tmp / L"scopes";
+        fs::create_directories(scopes);
+        CHECK(search::WriteFileAtomic(scopes / L"manifest.json", R"({
+            "manifest_version":3, "name":"Scope test", "version":"1.0",
+            "content_scripts":[{"matches":["https://example.org/*"],"js":["code.js"]}],
+            "optional_permissions":["storage"], "optional_host_permissions":["https://other.org/*"]
+        })"));
+        search::ExtensionMeta review;
+        CHECK(search::validateManifest(scopes, review, err));
+        CHECK(search::reviewableExtension(review, grants));
+        CHECK(grants.find(L"https://example.org/*") != std::wstring::npos);
+        CHECK(grants.find(L"https://other.org/*") != std::wstring::npos);
+        CHECK(grants.find(L"storage") != std::wstring::npos);
+        review.permissions.push_back(L"nativeMessaging");
+        CHECK(!search::reviewableExtension(review, grants));
+        review.permissions = {L"cookies"};
+        CHECK(!search::reviewableExtension(review, grants));
+        review.permissions = {L"storage\nAllow"};
+        CHECK(!search::reviewableExtension(review, grants));
+        review.permissions.assign(25, L"tabs");
+        CHECK(!search::reviewableExtension(review, grants));
+        review.permissions.clear();
+        review.name = L"ok\u202Ebad";
+        CHECK(!search::reviewableExtension(review, grants));
+
         // Valid MV2 with honest deprecation warning + legacy browser_action / options_page
         const fs::path mv2Dir = tmp / L"mv2";
         fs::create_directories(mv2Dir);
@@ -224,6 +256,7 @@ int main() {
         search::ExtensionMeta mv2Meta;
         CHECK(search::validateManifest(mv2Dir, mv2Meta, err));
         CHECK(mv2Meta.manifestVersion == 2);
+        CHECK(!search::reviewableExtension(mv2Meta, grants));
         CHECK(mv2Meta.popupPage == L"popup.html");
         CHECK(mv2Meta.optionsPage == L"opts.html");
         CHECK(!err.empty());

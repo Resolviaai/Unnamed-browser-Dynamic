@@ -16,6 +16,7 @@
 #include <shlwapi.h>
 #include <webauthn.h>
 #include <psapi.h>
+#include <tlhelp32.h>
 #include <d2d1.h>
 #include <dwrite.h>
 #include <wrl/client.h>
@@ -152,8 +153,6 @@ enum {
     CMD_TOGGLE_BM_BAR = 2061,
     CMD_CAPTURE_SCREENSHOT = 2062,
     CMD_EXTENSIONS = 2063,
-    CMD_LOAD_EXTENSION = 2064,
-    CMD_TOGGLE_EXTENSIONS_ENGINE = 2065,
     CMD_PDF_PRINT = 2066,
     CMD_PDF_SAVE = 2067,
     CMD_NEW_GROUP = 2068,
@@ -284,9 +283,6 @@ static search::HistoryStore g_history;
 static search::CurtainStore g_curtain;
 static search::PermissionStore g_permissions;
 static search::Shield g_shield;
-static search::ExtensionRegistry g_extensions;
-static std::map<std::wstring, search::ExtensionHealth> g_extHealth;
-static std::set<std::wstring> g_extSyncedProfiles;
 static bool g_extensionsEnabled = false;
 static search::TabLifecycleManager g_lifecycle;
 static std::unique_ptr<search::AsyncWriter> g_asyncWriter;
@@ -458,6 +454,7 @@ static ULONGLONG g_benchDeadlineTick = 0;
 
 // ------------------------------------------------------------------ Forward declarations
 static void EnsureEnvironment();
+static void RestoreSessionIfEnabled();
 static void UpdateLifecycleSweepTimer();
 static void RestoreTabMemory(Tab* t);
 static void EnsureTabWebView(Tab* t);
@@ -661,7 +658,7 @@ static void LoadActiveProfileStores() {
 static void RefreshExtensionsFlag() {
     if (g_bench) { g_extensionsEnabled = false; return; }
     std::error_code ec;
-    g_extensionsEnabled = fs::exists(g_dataDir / L"extensions.enabled", ec) || !g_extensions.list().empty();
+    g_extensionsEnabled = fs::is_regular_file(g_dataDir / L"extensions.enabled", ec);
 }
 
 // ------------------------------------------------------------------ Theme & window placement
@@ -2112,6 +2109,120 @@ static bool TrustedInternalTab(Tab* t, std::wstring_view expected = {}) {
     return trusted;
 }
 
+// The runtime owns extension state per profile. Never replay a shared folder
+// registry into another user's profile. Keep WebUI on its own profile so an
+// extension matching all URLs cannot run content scripts in Settings.
+struct ProfileLease {
+    ComPtr<ICoreWebView2Profile> profile;
+    ComPtr<ICoreWebView2Controller> temporary;
+    ~ProfileLease() { if (temporary) temporary->Close(); }
+    bool bind(ICoreWebView2* view, const std::wstring& expected) {
+        ComPtr<ICoreWebView2_13> host;
+        BOOL priv = TRUE;
+        PWSTR raw = nullptr;
+        if (!view || FAILED(view->QueryInterface(IID_PPV_ARGS(&host))) ||
+            FAILED(host->get_Profile(&profile)) || !profile ||
+            FAILED(profile->get_IsInPrivateModeEnabled(&priv)) || priv ||
+            FAILED(profile->get_ProfileName(&raw))) return false;
+        return search::EqualsIgnoreCaseAscii(search::wv2TakeCoMemString(raw), expected);
+    }
+};
+using NormalProfile = std::shared_ptr<ProfileLease>;
+
+static void WithNormalProfile(int id, std::function<void(NormalProfile)> run) {
+    if (!TrustedInternalTab(FindTab(id)) || !g_env || g_closing) return;
+    const auto name = search::SanitizeProfileFolderName(g_profiles.active() ? g_profiles.active()->profileName : L"Default");
+    for (const auto& tab : g_tabs) {
+        if (tab->isPrivate || !tab->webview || (tab->isInternal && g_envExtensionsActive)) continue;
+        auto lease = std::make_shared<ProfileLease>();
+        if (lease->bind(tab->webview.Get(), name)) { run(lease); return; }
+    }
+    // A cold launch directly into Settings may have no normal tab yet.
+    ComPtr<ICoreWebView2Environment10> env;
+    ComPtr<ICoreWebView2ControllerOptions> opts;
+    if (SUCCEEDED(g_env.As(&env)) && SUCCEEDED(env->CreateCoreWebView2ControllerOptions(&opts)) &&
+        opts && SUCCEEDED(opts->put_ProfileName(name.c_str())) &&
+        SUCCEEDED(opts->put_IsInPrivateModeEnabled(FALSE))) {
+        HRESULT hr = env->CreateCoreWebView2ControllerWithOptions(g_hwnd, opts.Get(),
+            Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+                [id, name, run](HRESULT result, ICoreWebView2Controller* controller) -> HRESULT {
+                    auto lease = std::make_shared<ProfileLease>();
+                    lease->temporary = controller;
+                    if (g_closing || !TrustedInternalTab(FindTab(id))) return S_OK;
+                    ComPtr<ICoreWebView2> view;
+                    if (SUCCEEDED(result) && controller && SUCCEEDED(controller->put_IsVisible(FALSE)) &&
+                        SUCCEEDED(controller->get_CoreWebView2(&view)) && lease->bind(view.Get(), name)) run(lease);
+                    else run(nullptr);
+                    return S_OK;
+                }).Get());
+        if (SUCCEEDED(hr)) return;
+    }
+    run(nullptr);
+}
+
+static bool ExtensionsPage(int id) {
+    auto* t = FindTab(id);
+    return !g_closing && TrustedInternalTab(t) && t == ActiveTab() &&
+        t->internalRoute == L"settings" && t->internalPage == L"extensions";
+}
+
+static void ShowExtensions(int id, const std::wstring& notice = {}) {
+    if (!g_envExtensionsActive || !ExtensionsPage(id)) return;
+    WithNormalProfile(id, [id, notice](NormalProfile lease) {
+        if (!ExtensionsPage(id)) return;
+        auto send = [id, notice](HRESULT hr, ICoreWebView2BrowserExtensionList* list) -> HRESULT {
+            if (!ExtensionsPage(id)) return S_OK;
+            search::Json d = search::Json::makeObj(), items = search::Json::makeArr();
+            UINT32 count = 0;
+            bool ok = SUCCEEDED(hr) && list && SUCCEEDED(list->get_Count(&count));
+            for (UINT32 i = 0; ok && i < count; ++i) {
+                ComPtr<ICoreWebView2BrowserExtension> ext;
+                PWSTR key = nullptr, label = nullptr;
+                BOOL enabled = FALSE;
+                if (FAILED(list->GetValueAtIndex(i, &ext)) || !ext ||
+                    FAILED(ext->get_IsEnabled(&enabled)) || FAILED(ext->get_Id(&key)) ||
+                    FAILED(ext->get_Name(&label))) {
+                    CoTaskMemFree(key); CoTaskMemFree(label); ok = false; break;
+                }
+                auto extId = search::wv2TakeCoMemString(key);
+                auto name = search::wv2TakeCoMemString(label);
+                if (!search::ext_detail::isValidExtensionId(extId)) continue;
+                auto item = search::Json::makeObj();
+                item.obj["id"] = search::Json::makeWStr(extId);
+                item.obj["name"] = search::Json::makeWStr(name.substr(0, 128));
+                item.obj["enabled"] = search::Json::makeBool(enabled != FALSE);
+                items.arr.push_back(std::move(item));
+            }
+            d.obj["extensions"] = std::move(items);
+            d.obj["extensionError"] = search::Json::makeBool(!ok);
+            if (!notice.empty()) d.obj["toast"] = search::Json::makeWStr(notice);
+            FindTab(id)->webview->PostWebMessageAsJson(search::Utf8ToWide(d.dump()).c_str());
+            return S_OK;
+        };
+        ComPtr<ICoreWebView2Profile7> profile;
+        if (!lease || FAILED(lease->profile.As(&profile)) ||
+            FAILED(profile->GetBrowserExtensions(Callback<ICoreWebView2ProfileGetBrowserExtensionsCompletedHandler>(
+                [send, lease](HRESULT hr, ICoreWebView2BrowserExtensionList* list) {
+                    return send(hr, list);
+                }).Get()))) send(E_FAIL, nullptr);
+    });
+}
+
+static void UpdateExtension(int id, const std::string& action, const std::wstring& key) {
+    if (!g_envExtensionsActive || !ExtensionsPage(id) || !search::ext_detail::isValidExtensionId(key)) return;
+    WithNormalProfile(id, [id, action, key](NormalProfile lease) {
+        if (!ExtensionsPage(id)) return;
+        if (!lease) { SetToast(L"Profile unavailable"); return; }
+        auto finished = [id, lease](HRESULT hr) {
+            ShowExtensions(id, SUCCEEDED(hr) ? L"Extension updated" : L"Could not update extension");
+        };
+        HRESULT hr = action == "removeExtension"
+            ? search::removeExtensionAsync(lease->profile.Get(), key, finished)
+            : search::setExtensionEnabledAsync(lease->profile.Get(), key, action == "enableExtension", finished);
+        if (FAILED(hr)) finished(hr);
+    });
+}
+
 static void HydrateInternalTab(Tab* t, const std::wstring& toastMsg) {
     if (!TrustedInternalTab(t)) return;
     search::Json d = search::Json::makeObj();
@@ -2155,7 +2266,8 @@ static void HydrateInternalTab(Tab* t, const std::wstring& toastMsg) {
     }
     d.obj["hidden"] = std::move(hid);
     d.obj["customFilters"] = search::Json::makeWStr(g_customFiltersCache);
-    d.obj["extensions"] = g_extensions.toJson();
+    d.obj["extensionActive"] = search::Json::makeBool(g_envExtensionsActive);
+    d.obj["extensionRequested"] = search::Json::makeBool(g_extensionsEnabled);
 
     if (t->internalRoute == L"settings" && t->internalPage == L"performance") {
         d.obj["memory"] = BuildMemoryJsonObj();
@@ -2198,24 +2310,8 @@ static void SwitchToProfile(const std::wstring& profileId) {
     LoadActiveProfileStores();
     RefreshTheme();
 
-    // Restore new profile's session
-    search::SessionSnapshot snap;
-    if (!g_prefs.startFresh && snap.load(g_profilePaths.readSessionFile()) && !snap.tabs.empty()) {
-        g_tabGroups = snap.groups;
-        for (const auto& rec : snap.tabs) {
-            if (search::IsInternalUrl(rec.url)) continue;
-            auto nt = std::make_unique<Tab>(false);
-            nt->id = g_nextId++;
-            nt->url = rec.url;
-            nt->title = rec.title.empty() ? L"New tab" : rec.title;
-            nt->pinned = rec.pinned;
-            nt->spaceId = rec.spaceId.empty() ? g_spaces.activeSpaceId : rec.spaceId;
-            nt->groupId = rec.groupId;
-            g_tabs.push_back(std::move(nt));
-        }
-        if (!g_tabs.empty()) SelectTab(std::clamp(snap.activeIndex, 0, (int)g_tabs.size() - 1));
-    }
-    if (g_tabs.empty()) CreateTab(false, L"about:blank");
+    g_tabGroups.groups.clear();
+    RestoreSessionIfEnabled();
     SetToast(L"Switched to profile: " + (g_profiles.active() ? g_profiles.active()->name : profileId));
 }
 
@@ -2234,6 +2330,12 @@ static void HandleInternalMessage(Tab* t, ICoreWebView2WebMessageReceivedEventAr
 
     if (type == "ready") {
         HydrateInternalTab(t);
+    } else if (type == "listExtensions") {
+        ShowExtensions(t->id);
+    } else if (type == "loadExtension") {
+        if (ExtensionsPage(t->id)) PostMessageW(g_hwnd, WM_APP_EXT_LOADED, t->id, 0);
+    } else if (type == "enableExtension" || type == "disableExtension" || type == "removeExtension") {
+        UpdateExtension(t->id, type, msg.getWStr("id"));
     } else if (type == "setPref") {
         std::string key = msg.getStr("key");
         auto* val = msg.get("value");
@@ -2278,7 +2380,7 @@ static void HandleInternalMessage(Tab* t, ICoreWebView2WebMessageReceivedEventAr
             OpenInternalPage(route, page);
             return;
         }
-        if (msg.getBool("newTab", false)) CreateTab(false, norm);
+        if (g_envExtensionsActive || msg.getBool("newTab", false)) CreateTab(false, norm);
         else {
             ClearInternalHostMapping(t);
             t->isInternal = false;
@@ -2498,17 +2600,19 @@ static void HandleInternalMessage(Tab* t, ICoreWebView2WebMessageReceivedEventAr
         if (doStorage) kinds = (COREWEBVIEW2_BROWSING_DATA_KINDS)(kinds | COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_DOM_STORAGE | COREWEBVIEW2_BROWSING_DATA_KINDS_INDEXED_DB | COREWEBVIEW2_BROWSING_DATA_KINDS_LOCAL_STORAGE | COREWEBVIEW2_BROWSING_DATA_KINDS_SERVICE_WORKERS);
 
         if ((int)kinds != 0) {
-            ComPtr<ICoreWebView2_13> w13;
-            ComPtr<ICoreWebView2Profile> prof;
-            ComPtr<ICoreWebView2Profile2> prof2;
-            if (SUCCEEDED(t->webview.As(&w13)) && SUCCEEDED(w13->get_Profile(&prof)) && prof && SUCCEEDED(prof.As(&prof2))) {
-                prof2->ClearBrowsingData(kinds, Callback<ICoreWebView2ClearBrowsingDataCompletedHandler>(
-                    [id = t->id](HRESULT) -> HRESULT {
-                        if (auto* tab = FindTab(id)) HydrateInternalTab(tab, L"Selected browsing data cleared");
-                        return S_OK;
-                    }).Get());
-                return;
-            }
+            // Internal pages may live in a separate, extension-free WebView2 profile.
+            WithNormalProfile(t->id, [id = t->id, kinds](NormalProfile lease) {
+                auto done = [id, lease](HRESULT result) -> HRESULT {
+                    if (auto* tab = FindTab(id)) HydrateInternalTab(tab, SUCCEEDED(result)
+                        ? L"Selected browsing data cleared" : L"Could not clear all browsing data");
+                    return S_OK;
+                };
+                ComPtr<ICoreWebView2Profile2> profile;
+                if (!lease || FAILED(lease->profile.As(&profile)) ||
+                    FAILED(profile->ClearBrowsingData(kinds,
+                        Callback<ICoreWebView2ClearBrowsingDataCompletedHandler>(done).Get()))) done(E_FAIL);
+            });
+            return;
         }
         HydrateInternalTab(t, L"Selected browsing data cleared");
     }
@@ -2753,7 +2857,7 @@ static void AttachHandlers(Tab* t) {
                             }).Get());
                     return S_OK;
                 }
-                static const wchar_t* probe = LR"JS((()=>{return {origin:location.origin,ready:document.readyState,webAuthn:!!window.PublicKeyCredential,pip:!!document.pictureInPictureEnabled}})())JS";
+                static const wchar_t* probe = LR"JS((()=>{return {origin:location.origin,ready:document.readyState,webAuthn:!!window.PublicKeyCredential,pip:!!document.pictureInPictureEnabled,layout:document.documentElement.getAttribute("data-layout-check")}})())JS";
                 tab->webview->ExecuteScript(probe, Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
                     [ok](HRESULT result, LPCWSTR json) -> HRESULT {
                         if (SUCCEEDED(result) && json) g_benchScriptResult = search::WideToUtf8(json);
@@ -3109,6 +3213,7 @@ static void EnsureTabWebView(Tab* t) {
     if (!t || g_closing || t->started || (!t->popup && !t->prepareRequested && (t->url.empty() || t->url == L"about:blank"))) return;
     if (!g_envReady) { t->prepareRequested = true; EnsureEnvironment(); return; }
     t->started = true;
+    t->prepareRequested = false;
     t->discarded = false;
     t->asleep = false;
     const int id = t->id;
@@ -3142,16 +3247,6 @@ static void EnsureTabWebView(Tab* t) {
         }
         AttachHandlers(tab);
 
-        // Sync Chrome/MV3 extensions once per profile when enabled
-        if (!g_bench && g_envExtensionsActive && !tab->isPrivate && profile) {
-            auto* profObj = g_profiles.active();
-            std::wstring pKey = profObj ? profObj->profileName : L"Default";
-            if (!g_extSyncedProfiles.contains(pKey)) {
-                g_extSyncedProfiles.insert(pKey);
-                search::syncExtensionsWithProfileAsync(profile.Get(), g_extensions);
-            }
-        }
-
         if (g_bench) {
             ComPtr<ICoreWebView2Settings> s; ComPtr<ICoreWebView2Settings4> s4; BOOL en = FALSE;
             if (SUCCEEDED(tab->webview->get_Settings(&s)) && SUCCEEDED(s.As(&s4)) &&
@@ -3184,6 +3279,9 @@ static void EnsureTabWebView(Tab* t) {
     if (SUCCEEDED(hr)) hr = env10->CreateCoreWebView2ControllerOptions(&opts);
     std::wstring profName = g_bench ? L"Default"
         : search::SanitizeProfileFolderName(g_profiles.active() ? g_profiles.active()->profileName : L"Default");
+    // Double hyphens cannot be produced by SanitizeProfileFolderName.
+    if (g_envExtensionsActive && t->isInternal) profName = L"Search--WebUI";
+    else if (g_envExtensionsActive && t->isPrivate) profName = L"Search--Private";
     if (SUCCEEDED(hr) && opts) hr = opts->put_ProfileName(profName.c_str());
     if (SUCCEEDED(hr) && opts) hr = opts->put_IsInPrivateModeEnabled(t->isPrivate ? TRUE : FALSE);
     if (SUCCEEDED(hr) && opts) {
@@ -3427,7 +3525,6 @@ static void SelectTab(int idx) {
             break;
         }
     }
-    UpdateLifecycleSweepTimer();
     SyncChromeAndLayout();
     KickAnimation();
 }
@@ -3494,6 +3591,10 @@ static void NavigateActive(const std::wstring& raw) {
         std::wstring route, page;
         ParseInternalUrl(target, route, page);
         OpenInternalPage(route, page);
+        return;
+    }
+    if (t->isInternal && g_envExtensionsActive) {
+        CreateTab(false, target);
         return;
     }
     if (t->isInternal) ClearInternalHostMapping(t);
@@ -3593,59 +3694,62 @@ static void DoFind(bool next, bool restartIfChanged) {
         [](HRESULT) -> HRESULT { return S_OK; }).Get());
 }
 
-// ------------------------------------------------------------------ Extensions load helper
-static void LoadExtensionInteractive() {
-    wchar_t path[MAX_PATH]{};
+// Run native confirmation and the picker outside WebView2 callbacks. The
+// renderer never supplies a filename, a profile or an executable command.
+static void LoadExtensionInteractive(int id) {
+    if (!ExtensionsPage(id)) return;
+    if (!g_envExtensionsActive) {
+        if (!g_extensionsEnabled) {
+            if (MessageBoxW(g_hwnd, L"Enable WebView2 extension support after restarting Search?\n\n"
+                    L"Previously installed extensions in your normal profiles may run again. "
+                    L"Only load extensions from sources you trust.", L"Enable extensions",
+                    MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) != IDYES || !ExtensionsPage(id)) return;
+            if (!search::WriteFileAtomic(g_dataDir / L"extensions.enabled", "1")) {
+                SetToast(L"Could not save extension preference"); return;
+            }
+            g_extensionsEnabled = true;
+        }
+        HydrateInternalTab(FindTab(id), L"Restart Search to enable extensions");
+        return;
+    }
+    wchar_t path[32768]{};
     OPENFILENAMEW ofn{sizeof(ofn)};
     ofn.hwndOwner = g_hwnd;
-    ofn.lpstrTitle = L"Select Chrome/MV3 manifest.json or .crx extension";
-    ofn.lpstrFilter = L"Extension Manifest or CRX (manifest.json;*.crx)\0manifest.json;*.crx\0All Files (*.*)\0*.*\0";
-    ofn.lpstrFile = path; ofn.nMaxFile = MAX_PATH;
-    ofn.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
-    if (!GetOpenFileNameW(&ofn)) return;
-
-    fs::path chosen(path);
+    ofn.lpstrTitle = L"Select the unpacked extension manifest";
+    ofn.lpstrFilter = L"Extension manifest (manifest.json)\0manifest.json\0";
+    ofn.lpstrFile = path; ofn.nMaxFile = static_cast<DWORD>(std::size(path));
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_NODEREFERENCELINKS;
+    if (!GetOpenFileNameW(&ofn) || !ExtensionsPage(id)) return;
+    const fs::path file(path);
+    const auto folder = file.parent_path();
     search::ExtensionMeta meta;
-    std::wstring err;
-    fs::path extDir;
-    if (search::EqualsIgnoreCaseAscii(chosen.extension().wstring(), L".crx")) {
-        extDir = search::ExtensionRegistry::defaultExtensionsDir() / chosen.stem();
-        auto st = search::stripCrx3HeaderAndExtract(chosen, extDir, err);
-        if (st != search::CrxStatus::Ok) {
-            SetToast(L"CRX extract failed: " + std::wstring(search::crxStatusToString(st)));
-            return;
-        }
-        if (!search::validateManifest(extDir, meta, err)) {
-            SetToast(L"Invalid extension manifest");
-            return;
-        }
-    } else {
-        extDir = chosen.parent_path();
-        if (!search::validateManifest(extDir, meta, err)) {
-            SetToast(L"Invalid manifest.json");
-            return;
-        }
+    std::wstring err, grants;
+    if (!search::isLocalManifest(file) || !search::validateManifest(folder, meta, err) ||
+        !search::reviewableExtension(meta, grants)) {
+        SetToast(L"Choose a local Manifest V3 extension with supported permissions"); return;
     }
-    if (meta.id.empty()) meta.id = search::NewUuid();
-    meta.folderPath = extDir.wstring();
-    meta.enabled = true;
-    g_extensions.upsert(meta);
-    g_extensions.save();
-    search::WriteFileAtomic(g_dataDir / L"extensions.enabled", "1");
-    g_extensionsEnabled = true;
-
-    if (g_envExtensionsActive) {
-        if (Tab* t = ActiveTab(); t && t->webview) {
-            ComPtr<ICoreWebView2_13> w13; ComPtr<ICoreWebView2Profile> prof;
-            if (SUCCEEDED(t->webview.As(&w13)) && SUCCEEDED(w13->get_Profile(&prof)) && prof) {
-                search::addExtensionAsync(prof.Get(), extDir, [name = meta.name](HRESULT hr, std::wstring, std::wstring) {
-                    SetToast(SUCCEEDED(hr) ? (L"Extension loaded: " + name) : L"WebView2 rejected extension");
-                });
-                return;
-            }
+    const auto prompt = L"Load unsigned code into your current profile?\n\n" + meta.name + L"  " + meta.version +
+        L"\n\nRequested and optional access\n" + grants +
+        L"\n\nExtensions may read or change sensitive page data. The selected folder stays linked. "
+        L"Changes there can change the running extension. Loading the same ID replaces it. "
+        L"Only continue if you trust the extension and its folder.";
+    if (MessageBoxW(g_hwnd, prompt.c_str(), L"Load unpacked extension",
+                    MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) != IDYES || !ExtensionsPage(id)) return;
+    WithNormalProfile(id, [id, folder, meta](NormalProfile lease) {
+        if (!ExtensionsPage(id)) return;
+        search::ExtensionMeta checked;
+        std::wstring err, grants;
+        if (!lease || !search::isLocalManifest(folder / L"manifest.json") ||
+            !search::validateManifest(folder, checked, err) || !search::reviewableExtension(checked, grants) ||
+            checked.name != meta.name || checked.version != meta.version || checked.permissions != meta.permissions) {
+            SetToast(L"Profile unavailable or extension changed. Review it again."); return;
         }
-    }
-    SetToast(L"Extension saved — restart Search to activate extension engine");
+        auto result = [id, lease](HRESULT hr, std::wstring key, std::wstring) {
+            ShowExtensions(id, SUCCEEDED(hr) && !key.empty() ? L"Extension loaded" : L"WebView2 rejected the extension");
+        };
+        HRESULT hr = search::addExtensionAsync(lease->profile.Get(), folder, result);
+        if (FAILED(hr)) result(hr, {}, {});
+    });
 }
 
 // ------------------------------------------------------------------ Custom D2D Floating Popup Menus
@@ -3666,7 +3770,6 @@ static void ShowBrowserMenu(POINT screenPt) {
         {CMD_DOWNLOADS, L"Downloads", L"Ctrl+Shift+J"},
         {CMD_PASSWORDS, L"Passwords", L"Ctrl+Alt+L"},
         {CMD_EXTENSIONS, L"Extensions", L""},
-        {CMD_LOAD_EXTENSION, L"Load Chrome/MV3 Extension…", L""},
         {CMD_IMPORT, L"Bring Things Over…", L""},
         {0, L"", L"", false, true, true},
         {CMD_TOGGLE_PASSWORD_SAVE, L"Save passwords in Search", L"", g_prefs.passwordsSave},
@@ -3873,6 +3976,29 @@ static std::string BenchMemoryJson() {
             else engineIdsOk = false;
         }
     }
+    // WebView2's process API can omit helpers (for example Crashpad). Include
+    // descendants from a single OS snapshot and de-duplicate before summing.
+    const size_t apiCount = ids.size();
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    bool treeOk = false;
+    if (snapshot != INVALID_HANDLE_VALUE) {
+        PROCESSENTRY32W entry{sizeof(PROCESSENTRY32W)};
+        std::vector<std::pair<DWORD, DWORD>> edges;
+        if (Process32FirstW(snapshot, &entry)) {
+            do {
+                if (entry.th32ProcessID && entry.th32ParentProcessID)
+                    edges.emplace_back(entry.th32ParentProcessID, entry.th32ProcessID);
+            } while (Process32NextW(snapshot, &entry));
+            treeOk = GetLastError() == ERROR_NO_MORE_FILES;
+        }
+        CloseHandle(snapshot);
+        bool changed;
+        do {
+            changed = false;
+            for (auto [parent, child] : edges)
+                if (ids.contains(parent) && ids.insert(child).second) changed = true;
+        } while (changed);
+    }
     unsigned long long commit = 0, privateWS = 0, workingSet = 0; int counted = 0;
     for (DWORD pid : ids) {
         HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, FALSE, pid);
@@ -3883,8 +4009,8 @@ static std::string BenchMemoryJson() {
         }
         CloseHandle(h);
     }
-    return "{\"apiProcessCount\":" + std::to_string(ids.size()) + ",\"sampledCount\":" + std::to_string(counted) +
-        ",\"allReportedPidsSampled\":" + (engineIdsOk && counted == (int)ids.size() ? "true" : "false") +
+    return "{\"apiProcessCount\":" + std::to_string(apiCount) + ",\"ownedProcessCount\":" + std::to_string(ids.size()) + ",\"sampledCount\":" + std::to_string(counted) +
+        ",\"allReportedPidsSampled\":" + (engineIdsOk && treeOk && counted == (int)ids.size() ? "true" : "false") +
         ",\"privateBytes\":" + std::to_string(commit) + ",\"workingSetBytes\":" + std::to_string(workingSet) +
         ",\"privateWorkingSetBytes\":" + (counted > 0 ? std::to_string(privateWS) : "null") + "}";
 }
@@ -4094,7 +4220,6 @@ static void HandleCommand(UINT id) {
     case CMD_SETTINGS: OpenInternalPage(L"settings", g_prefs.lastSettingsPage); break;
     case CMD_PROFILES_SETTINGS: OpenInternalPage(L"settings", L"profiles"); break;
     case CMD_EXTENSIONS: OpenInternalPage(L"settings", L"extensions"); break;
-    case CMD_LOAD_EXTENSION: LoadExtensionInteractive(); break;
     case CMD_HISTORY: OpenInternalPage(L"history"); break;
     case CMD_BOOKMARKS: OpenInternalPage(L"bookmarks"); break;
     case CMD_DOWNLOADS: OpenInternalPage(L"downloads"); break;
@@ -4688,6 +4813,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == kTimerPickerPoll) { PollElementPickers(); return 0; }
         if (wp == kTimerLifecycleSweep) { RunLifecycleSweep(); return 0; }
         return 0;
+    case WM_APP_EXT_LOADED:
+        LoadExtensionInteractive(static_cast<int>(wp));
+        return 0;
     case WM_APP_BROWSER_CMD:
         if (!g_bench) {
             if (wp >= 4000 && wp < 5000) SelectTab((int)(wp - 4000));
@@ -4796,8 +4924,13 @@ static void RestoreSessionIfEnabled() {
         return;
     }
     g_tabGroups = snap.groups;
-    for (const auto& rec : snap.tabs) {
-        if (search::IsInternalUrl(rec.url)) continue;
+    // Session indices refer to the unfiltered list. Never activate a
+    // different saved URL just because an internal page preceded it.
+    int idx = -1;
+    const int split = snap.splitTabIndices.empty() ? -1 : snap.splitTabIndices.front();
+    for (int saved = 0; saved < (int)snap.tabs.size(); ++saved) {
+        const auto& rec = snap.tabs[saved];
+        if (search::IsInternalUrl(rec.url) || !MayRememberPage(rec.url)) continue;
         auto t = std::make_unique<Tab>(false);
         t->id = g_nextId++;
         t->url = rec.url;
@@ -4805,18 +4938,17 @@ static void RestoreSessionIfEnabled() {
         t->pinned = rec.pinned;
         t->spaceId = rec.spaceId.empty() ? g_spaces.activeSpaceId : rec.spaceId;
         t->groupId = rec.groupId;
-        g_tabs.push_back(std::move(t));
-    }
-    if (g_tabs.empty()) { CreateTab(false, L"about:blank"); return; }
-    int idx = std::clamp(snap.activeIndex, 0, (int)g_tabs.size() - 1);
-    if (!snap.splitTabIndices.empty()) {
-        int sIdx = snap.splitTabIndices.front();
-        if (sIdx >= 0 && sIdx < (int)g_tabs.size() && sIdx != idx) {
-            g_splitTabId = g_tabs[sIdx]->id;
+        if (saved == snap.activeIndex) idx = (int)g_tabs.size();
+        if (saved == split && split != snap.activeIndex) {
+            g_splitTabId = t->id;
             g_chrome.splitRatio = (float)snap.splitRatioX;
         }
+        g_tabs.push_back(std::move(t));
     }
-    SelectTab(idx);
+    if (idx >= 0) SelectTab(idx);
+    else CreateTab(false, L"about:blank");
+    // A blank primary pane doesn't create an environment on its own.
+    if (g_splitTabId >= 0) EnsureTabWebView(FindTab(g_splitTabId));
 }
 
 // ------------------------------------------------------------------ Entry point
@@ -4827,6 +4959,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int) {
         int argc = 0;
         LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
         for (int i = 1; argv && i < argc; ++i) {
+#if defined(SEARCH_BENCH)
             if (wcscmp(argv[i], L"--bench") == 0 && i + 2 < argc) {
                 g_bench = true; g_benchUrl = argv[i + 1]; g_benchOutPrefix = search::WideToUtf8(argv[i + 2]); i += 2;
             } else if (wcscmp(argv[i], L"--blank-bench") == 0 && i + 1 < argc) {
@@ -4843,7 +4976,9 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int) {
                 g_benchPrivate = true;
             } else if (wcscmp(argv[i], L"--theme") == 0 && i + 1 < argc) {
                 g_themeOverride = search::ToLowerCopy(argv[++i]);
-            } else if (argv[i][0] != L'-' && startupUrl.empty()) {
+            } else
+#endif
+            if (argv[i][0] != L'-' && startupUrl.empty()) {
                 startupUrl = argv[i];
             }
         }
@@ -4868,8 +5003,6 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int) {
             g_profiles.setActive(g_prefs.activeProfileId);
         LoadActiveProfileStores();
 
-        g_extensions.setStoragePath(g_dataDir / L"extensions.json");
-        g_extensions.load();
         RefreshExtensionsFlag();
 
         search::LifecycleConfig lcCfg;

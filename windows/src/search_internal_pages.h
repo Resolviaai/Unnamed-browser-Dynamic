@@ -184,6 +184,10 @@ const STATE = {
   activeProfileId: 'Default',
   permissions: [],
   httpExceptions: [],
+  extensionActive: false,
+  extensionRequested: false,
+  extensions: null,
+  extensionError: false,
   archive: [],
   hidden: {},
   customFilters: '',
@@ -350,6 +354,12 @@ function ensureRail() {
 }
 
 function go(route, page) {
+  if (route === 'settings' && page === 'extensions') {
+    STATE.query = '';
+    STATE.confirmKey = '';
+    send('openUrl', {url:'search://settings/extensions'});
+    return;
+  }
   STATE.route = route;
   if (page) {
     STATE.page = page;
@@ -468,7 +478,7 @@ function go(route, page) {
         </div>
         <div class="group-label">Tuning</div>
         <div class="card">
-          ${selRow('Live tab budget override', 'Max active WebView2 controllers kept in RAM before oldest idle tabs discard.', 'tabs.liveBudget', [['0','Auto (by RAM)'],['4','4 (Low RAM)'],['7','7 (8 GB)'],['10','10 (16 GB)'],['16','16 (32 GB)'],['20','20 (64 GB+)']], 0, true)}
+          ${selRow('Live tab budget override', 'Target active tab count. Idle tabs suspend sooner under pressure to preserve unsaved edits.', 'tabs.liveBudget', [['0','Auto (by RAM)'],['4','4 (Low RAM)'],['7','7 (8 GB)'],['10','10 (16 GB)'],['16','16 (32 GB)'],['20','20 (64 GB+)']], 0, true)}
           ${selRow('Tab sleep timeout', 'Minutes before idle background tabs call TrySuspend.', 'tabs.sleep.minutes', [['5','5 minutes'],['10','10 minutes'],['30','30 minutes'],['60','1 hour'],['120','2 hours']], 30, true)}
           ${swRow('High-refresh smooth animations', 'Follows display refresh rate (60–240 Hz) while animating; 0 timers at rest.', 'ui.animations', true)}
           ${swRow('Reduce motion', 'Disable transitions across chrome and settings.', 'motion.reduce', false)}
@@ -623,14 +633,31 @@ function go(route, page) {
         </div>`;
     }
 
-    case 'extensions':
-      return `<div class="page-title">Extensions</div><div class="page-sub">Native built-in tools replace most extensions with zero extra RAM.</div>
+    case 'extensions': {
+      const active = STATE.extensionActive, pending = STATE.extensionRequested && !active;
+      const installed = STATE.extensions || [];
+      return `<div class="page-title">Extensions</div>
+        <div class="page-sub">Unpacked Manifest V3 extensions for this profile. Private browsing and Settings are isolated. Some Chrome APIs and toolbar popups are unavailable.</div>
         <div class="card">
-          <div class="row"><div class="row-info"><div class="row-title">Built-in right now</div><div class="row-desc">Shield ad/tracker blocker, local anti-phishing, Reader Mode, Curtain element hider, PiP, Dusk dark mode, profile-managed passwords, and Passkeys.</div></div><span class="badge ok">Active</span></div>
-          <div class="row"><div class="row-info"><div class="row-title">Unpacked Chrome/MV3 extensions</div><div class="row-desc">Planned for Phase 4 per IMPLEMENTATION-PLAN.md with memory guards.</div></div><span class="badge">Planned</span></div>
-        </div>`;
+          <div class="row">
+            <div class="row-info"><div class="row-title">WebView2 extensions</div>
+              <div class="row-desc">${pending ? 'Restart Search to enable support. If this message persists, check your WebView2 runtime.' : active ? 'Select manifest.json in a trusted local folder. Keep that folder in place.' : 'Off by default. Enabling support requires a restart.'}</div>
+            </div>
+            ${pending ? '<span class="badge">Restart required</span>' : `<button class="btn" data-action="send" data-rpc="loadExtension">${active ? 'Load unpacked…' : 'Enable extensions'}</button>`}
+          </div>
+        </div>
+        ${active ? `<div class="group-label">Current profile</div><div class="card">
+          ${STATE.extensionError || !installed.length ? `<div class="row"><div class="row-info"><div class="row-desc">${STATE.extensionError ? 'Unable to read extensions for this profile.' : STATE.extensions ? 'No extensions installed.' : 'Checking extensions…'}</div></div><button class="btn btn-sm" data-action="send" data-rpc="listExtensions">Refresh</button></div>` :
+          installed.map(e => `<div class="row">
+            <div class="row-info"><div class="row-title" style="overflow-wrap:anywhere"><bdi>${esc(e.name)}</bdi></div><div class="row-desc">${e.enabled ? 'Enabled' : 'Disabled'}</div></div>
+            <button class="btn btn-sm" data-action="send" data-rpc="${e.enabled ? 'disableExtension' : 'enableExtension'}" data-id="${esc(e.id)}">${e.enabled ? 'Disable' : 'Enable'}</button>
+            <button class="btn btn-sm btn-danger" data-action="removeExtension" data-id="${esc(e.id)}">${STATE.confirmKey === 'ext:' + e.id ? 'Confirm removal' : 'Remove'}</button>
+          </div>`).join('')}
+        </div>` : ''}`;
+    }
 
-    case 'keyboard': {
+)SHTML")
+    + std::string(R"SHTML(    case 'keyboard': {
       const keys = [
         ['Ctrl+T','New tab'],['Ctrl+Shift+N','New private tab'],['Ctrl+W','Close tab'],['Ctrl+Shift+T','Reopen closed tab'],
         ['Ctrl+L','Focus address bar'],['Ctrl+K','Quick tab & command switcher'],['Ctrl+Tab','Next tab'],['Ctrl+Shift+Tab','Previous tab'],
@@ -844,6 +871,12 @@ document.addEventListener('click', ev => {
   const act = target.dataset.action;
   if (act === 'go') {
     go(target.dataset.route || 'settings', target.dataset.page);
+  } else if (act === 'removeExtension') {
+    const id = target.dataset.id;
+    if (STATE.confirmKey === 'ext:' + id) {
+      STATE.confirmKey = '';
+      send('removeExtension', {id});
+    } else { STATE.confirmKey = 'ext:' + id; renderView(); }
   } else if (act === 'togglePref') {
     const k = target.dataset.key;
     const def = target.dataset.def === '1';
@@ -969,6 +1002,14 @@ window.chrome?.webview?.addEventListener('message', event => {
   if (data.activeProfileId) STATE.activeProfileId = data.activeProfileId;
   if (data.permissions) STATE.permissions = data.permissions;
   if (data.httpExceptions) STATE.httpExceptions = data.httpExceptions;
+  if (typeof data.extensionActive === 'boolean') STATE.extensionActive = data.extensionActive;
+  if (typeof data.extensionRequested === 'boolean') STATE.extensionRequested = data.extensionRequested;
+  if (Array.isArray(data.extensions)) {
+    STATE.extensions = data.extensions;
+    STATE.extensionError = !!data.extensionError;
+    STATE.confirmKey = '';
+  }
+  if (data.page === 'extensions' && data.extensionActive) send('listExtensions');
   if (data.archive) STATE.archive = data.archive;
   if (data.hidden) STATE.hidden = data.hidden;
   if (typeof data.customFilters === 'string') STATE.customFilters = data.customFilters;

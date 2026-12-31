@@ -781,22 +781,35 @@ inline bool validateManifest(const std::filesystem::path& folder, ExtensionMeta&
     }
     out.optionsPage = ext_detail::normalizeRelativeExtensionPage(optionsRaw);
 
-    // Combine permissions + host_permissions (deduplicated, order-preserving)
+    // Include content-script and optional grants in the native consent prompt.
+    // Bound the review so an oversized manifest cannot hide a later permission.
     out.permissions.clear();
-    auto appendPerms = [&](const char* key) {
-        if (const auto* arr = root.get(key); arr && arr->type == Json::Arr) {
-            for (const auto& item : arr->arr) {
-                if (item.type != Json::Str) continue;
-                std::wstring p = Utf8ToWide(item.str);
-                if (p.empty()) continue;
-                if (std::find(out.permissions.begin(), out.permissions.end(), p) == out.permissions.end()) {
-                    out.permissions.push_back(std::move(p));
-                }
+    auto appendPerms = [&](const Json* arr) {
+        if (!arr) return true;
+        if (arr->type != Json::Arr || arr->arr.size() > 256) return false;
+        for (const auto& item : arr->arr) {
+            if (item.type != Json::Str || item.str.empty() || item.str.size() > 512) return false;
+            auto p = Utf8ToWide(item.str);
+            if (p.empty()) return false;
+            if (std::find(out.permissions.begin(), out.permissions.end(), p) == out.permissions.end()) {
+                if (out.permissions.size() >= 64) return false;
+                out.permissions.push_back(std::move(p));
             }
         }
+        return true;
     };
-    appendPerms("permissions");
-    appendPerms("host_permissions");
+    for (const auto* key : {"permissions", "host_permissions", "optional_permissions", "optional_host_permissions"}) {
+        if (!appendPerms(root.get(key))) { err = L"Invalid or oversized permission list."; return false; }
+    }
+    if (auto scripts = root.get("content_scripts")) {
+        if (scripts->type != Json::Arr || scripts->arr.size() > 128) return false;
+        for (const auto& script : scripts->arr) {
+            if (script.type != Json::Obj || !script.get("matches") || !appendPerms(script.get("matches"))) {
+                err = L"Invalid or oversized content script scope.";
+                return false;
+            }
+        }
+    }
 
     if (mv == 2) {
         err = L"Warning: Manifest V2 extension. Chromium/WebView2 159 deprecates and restricts MV2; prefer MV3.";
@@ -804,6 +817,46 @@ inline bool validateManifest(const std::filesystem::path& folder, ExtensionMeta&
     } else {
         out.lastError.clear();
     }
+    return true;
+}
+
+// Only this policy is used by the interactive installer. Archive parsing remains
+// separate from the production install path. Never interpret a selected filename
+// as code or use the legacy global registry to sideload into other profiles.
+inline bool isLocalManifest(const std::filesystem::path& file) {
+    if (!file.is_absolute() || !EqualsIgnoreCaseAscii(file.filename().wstring(), L"manifest.json") ||
+        file.root_name().wstring().size() != 2 ||
+        GetDriveTypeW(file.root_path().c_str()) != DRIVE_FIXED) return false;
+    auto part = file;
+    while (part != part.root_path()) {
+        const DWORD attrs = GetFileAttributesW(part.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+        part = part.parent_path();
+    }
+    return true;
+}
+
+inline bool reviewableExtension(const ExtensionMeta& m, std::wstring& grants) {
+    grants.clear();
+    auto safeLabel = [](std::wstring_view label) {
+        if (label.empty() || label.size() > 128) return false;
+        for (auto c : label) {
+            if (c < 0x20 || (c >= 0x7f && c <= 0x9f) ||
+                (c >= 0x200b && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e) ||
+                (c >= 0x2066 && c <= 0x2069)) return false;
+        }
+        return true;
+    };
+    if (m.manifestVersion != 3 || !safeLabel(m.name) || !ext_detail::isValidChromeVersion(m.version) ||
+        m.permissions.size() > 24) return false;
+    for (const auto& p : m.permissions) {
+        if (!safeLabel(p) || p == L"nativeMessaging" || p == L"debugger" || p == L"management" ||
+            p == L"proxy" || p == L"browsingData" || p == L"cookies") return false;
+        if (!grants.empty()) grants += L", ";
+        grants += p;
+        if (grants.size() > 900) return false;
+    }
+    if (grants.empty()) grants = L"None declared";
     return true;
 }
 
