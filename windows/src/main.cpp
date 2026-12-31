@@ -26,6 +26,7 @@
 
 #include "design_tokens.h"
 #include "prototype_core.h"
+#include "../../shared/privacy.hpp"
 #include "search_prefs.h"
 #include "search_profiles.h"
 #include "search_data.h"
@@ -570,21 +571,9 @@ static void LoadArchive() {
 static bool MayRememberPage(std::wstring_view url) {
     if (!url.starts_with(L"https://") && !url.starts_with(L"http://"))
         return url == L"about:blank" || search::IsInternalUrl(url);
-    const auto authority = url.substr(url.find(L"://") + 3);
-    if (authority.substr(0, authority.find_first_of(L"/?#")).find(L'@') != std::wstring_view::npos)
-        return false;
-    const auto start = url.find_first_of(L"?#");
-    if (start == std::wstring_view::npos) return true;
-    const auto args = search::ToLowerCopy(url.substr(start));
-    for (auto key : {L"code=", L"access_token=", L"id_token=", L"refresh_token=", L"token=",
-                     L"password=", L"passwd=", L"client_secret=", L"sessionid=", L"session_id=",
-                     L"assertion=", L"samlresponse=", L"ticket=", L"api_key=", L"x-amz-signature="}) {
-        for (auto i = args.find(key); i != std::wstring::npos; i = args.find(key, i + 1)) {
-            if (i > 0 && std::wstring_view(L"?#&;/").find(args[i - 1]) != std::wstring_view::npos)
-                return false;
-        }
-    }
-    return true;
+    const std::string utf8 = search::WideToUtf8(url);
+    if (utf8.empty()) return false;
+    return !dynamic_browser::sensitive_url(utf8);
 }
 
 static search::SessionSnapshot BuildSessionSnapshot() {

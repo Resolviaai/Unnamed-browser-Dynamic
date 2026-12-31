@@ -9,7 +9,7 @@ import tempfile
 
 def run(dbus, xvfb, browser):
     with tempfile.TemporaryDirectory(prefix="dynamic-browser-") as root:
-        env = {"PATH": os.environ["PATH"], "LANG": "C.UTF-8", "GDK_BACKEND": "x11"}
+        env = {"PATH": os.environ["PATH"], "LANG": "C.UTF-8", "GDK_BACKEND": "x11", "GTK_A11Y": "none"}
         for key in ("HOME", "TMPDIR", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME",
                     "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
             path = Path(root, key)

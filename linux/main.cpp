@@ -134,8 +134,15 @@ void navigate(Page* p, const std::string& uri) {
     webkit_web_view_load_uri(p->web,uri.c_str());
 }
 void submit(GtkEntry* e, Browser* b) {
-    auto uri = dynamic_browser::input_uri(gtk_editable_get_text(GTK_EDITABLE(e)));
-    if (!uri.empty()) gtk_editable_set_text(GTK_EDITABLE(e),"");
+    const std::string_view raw = gtk_editable_get_text(GTK_EDITABLE(e));
+    auto uri = dynamic_browser::input_uri(raw);
+    const bool secret = uri.empty() && !raw.empty() &&
+        (dynamic_browser::url_contains_credentials(raw) || dynamic_browser::sensitive_search(raw));
+    if (!uri.empty() || secret) gtk_editable_set_text(GTK_EDITABLE(e),"");
+    if (secret) {
+        if (auto p = current(b)) note(p,"Blocked a possible credential or token from address submission.");
+        return;
+    }
     navigate(current(b),uri);
 }
 GtkWidget* button(const char* icon, const char* label, GCallback cb, gpointer data) {

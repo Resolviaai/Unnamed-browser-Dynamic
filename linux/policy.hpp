@@ -1,4 +1,5 @@
 #pragma once
+#include "shared/privacy.hpp"
 #include <algorithm>
 #include <charconv>
 #include <string>
@@ -39,7 +40,7 @@ inline std::string input_uri(string_view text) {
     if (bad_text(text)) return {};
     while (!text.empty() && text.front() == ' ') text.remove_prefix(1);
     while (!text.empty() && text.back() == ' ') text.remove_suffix(1);
-    if (text.empty()) return {};
+    if (text.empty() || url_contains_credentials(text)) return {};
     if (allow_navigation(text)) return std::string(text);
     const auto first = text.substr(0, text.find_first_of(" /?#"));
     if (first.empty() || first.find('@') != first.npos || text.find("://") != text.npos) return {};
@@ -48,7 +49,7 @@ inline std::string input_uri(string_view text) {
         if (allow_navigation(candidate)) return candidate;
         if (text.find(' ') == text.npos) return {};
     }
-    if (first.find(':') != first.npos || text.find('@') != text.npos) return {};
+    if (first.find(':') != first.npos || text.find('@') != text.npos || sensitive_search(text)) return {};
     // Only a submitted search goes to the provider. Never send edits for completion.
     std::string dest = "https://www.google.com/search?q=";
     constexpr char hex[] = "0123456789ABCDEF";

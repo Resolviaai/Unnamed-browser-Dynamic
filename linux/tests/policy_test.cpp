@@ -55,9 +55,26 @@ int main() {
         "https://user:sample@example.com/"sv, "https://example.com\0/path"sv,
         "https://example.com/\npath"sv, "javascript:void(0)"sv, "file:///example"sv,
         "user@example.com"sv, "http://example.com/"sv, "data:text/plain,example"sv,
+        "https://user%3Asample%40example.com/"sv, "bearer example-token"sv,
+        "access_token=example-value"sv, "password=example-value"sv,
     }) {
         check(input_uri(input).empty(), "reject unsafe address input");
     }
+    check(dynamic_browser::url_contains_credentials("https://user%3Asample%40example.com/"),
+          "encoded userinfo detected");
+    check(dynamic_browser::sensitive_url("https://example.com/oauth2callback?code=abc"),
+          "OAuth callback omitted from persistent stores");
+    check(dynamic_browser::sensitive_url("https://example.com/?x=%253Faccess_token%253Dabc"),
+          "double-encoded secret detected");
+    check(dynamic_browser::sensitive_search("Bearer example-token"),
+          "bearer token blocked from search");
+    check(!dynamic_browser::sensitive_search("two words"),
+          "ordinary search allowed");
+    check(allow_navigation("https://example.com/oauth2callback?code=abc"),
+          "OAuth callback navigation remains allowed in engine");
+    check(input_uri("https://example.com/oauth2callback?code=abc") ==
+              "https://example.com/oauth2callback?code=abc",
+          "direct OAuth callback URL not redirected to search");
     std::cout << checks - failures << " of " << checks << " checks passed\n";
     return failures ? 1 : 0;
 }
