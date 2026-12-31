@@ -1764,6 +1764,30 @@ static std::wstring InternalTitleFor(const std::wstring& route) {
 }
 
 // ------------------------------------------------------------------ On-demand memory snapshot
+static bool IncludeOwnedDescendants(std::set<DWORD>& ids) {
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    bool treeOk = false;
+    if (snapshot != INVALID_HANDLE_VALUE) {
+        PROCESSENTRY32W entry{sizeof(PROCESSENTRY32W)};
+        std::vector<std::pair<DWORD, DWORD>> edges;
+        if (Process32FirstW(snapshot, &entry)) {
+            do {
+                if (entry.th32ProcessID && entry.th32ParentProcessID)
+                    edges.emplace_back(entry.th32ParentProcessID, entry.th32ProcessID);
+            } while (Process32NextW(snapshot, &entry));
+            treeOk = GetLastError() == ERROR_NO_MORE_FILES;
+        }
+        CloseHandle(snapshot);
+        bool changed;
+        do {
+            changed = false;
+            for (auto [parent, child] : edges)
+                if (ids.contains(parent) && ids.insert(child).second) changed = true;
+        } while (changed);
+    }
+    return treeOk;
+}
+
 static search::Json BuildMemoryJsonObj() {
     std::set<DWORD> ids{GetCurrentProcessId()};
     uint64_t shellBytes = 0;
@@ -1777,6 +1801,7 @@ static search::Json BuildMemoryJsonObj() {
                 ids.insert((DWORD)pid);
         }
     }
+    const bool snapshotOk = IncludeOwnedDescendants(ids);
     uint64_t commit = 0, privateWS = 0, workingSet = 0;
     int counted = 0;
     for (DWORD pid : ids) {
@@ -1799,6 +1824,7 @@ static search::Json BuildMemoryJsonObj() {
     j.obj["workingSetBytes"] = search::Json::makeNum((double)workingSet);
     j.obj["shellBytes"] = search::Json::makeNum((double)shellBytes);
     j.obj["processCount"] = search::Json::makeNum(counted);
+    j.obj["partial"] = search::Json::makeBool(!snapshotOk || counted != (int)ids.size());
     j.obj["liveTabs"] = search::Json::makeNum((double)g_lifecycle.liveControllerCount());
     j.obj["budget"] = search::Json::makeNum(g_lifecycle.liveBudget());
     j.obj["ramGb"] = search::Json::makeNum(std::round((double)mi.totalPhysBytes / (1024.0 * 1024.0 * 1024.0)));
@@ -2229,43 +2255,52 @@ static void HydrateInternalTab(Tab* t, const std::wstring& toastMsg) {
     d.obj["route"] = search::Json::makeWStr(t->internalRoute);
     d.obj["page"] = search::Json::makeWStr(t->internalPage);
     d.obj["prefs"] = g_prefs.toHydrateJson();
-    d.obj["bookmarks"] = g_bookmarks.toJson();
-    d.obj["history"] = g_history.toJson();
-    d.obj["helloAvailable"] = search::Json::makeBool(search::PasswordVault::isHelloAvailable());
+    // Keep large or sensitive lists native until their own page is in view.
+    const auto& route = t->internalRoute;
+    const auto& page = t->internalPage;
+    const bool settings = route == L"settings";
+    if (route == L"bookmarks") d.obj["bookmarks"] = g_bookmarks.toJson();
+    if (route == L"history") d.obj["history"] = g_history.toJson();
+    if (route == L"downloads") d.obj["downloads"] = BuildUnifiedDownloadsJson();
+    if (route == L"passwords" || (settings && (page == L"passwords" || page == L"about")))
+        d.obj["helloAvailable"] = search::Json::makeBool(search::PasswordVault::isHelloAvailable());
     d.obj["shieldRules"] = search::Json::makeNum((double)g_shield.ruleCount());
     d.obj["version"] = search::Json::makeWStr(kAppVersion);
-
-    search::Json profArr = search::Json::makeArr();
-    for (const auto& p : g_profiles.profiles) profArr.arr.push_back(p.toJson());
-    d.obj["profiles"] = std::move(profArr);
-    d.obj["activeProfileId"] = search::Json::makeWStr(g_profiles.activeProfileId);
-
-    search::Json spArr = search::Json::makeArr();
-    for (const auto& s : g_spaces.spaces) spArr.arr.push_back(s.toJson());
-    d.obj["spaces"] = std::move(spArr);
-
-    search::Json permArr = search::Json::makeArr();
-    for (const auto& rec : g_permissions.listAll()) permArr.arr.push_back(rec.toJson());
-    d.obj["permissions"] = std::move(permArr);
-
-    search::Json httpArr = search::Json::makeArr();
-    for (const auto& h : g_permissions.listHttpAllowedHosts()) httpArr.arr.push_back(search::Json::makeWStr(h));
-    d.obj["httpExceptions"] = std::move(httpArr);
-
-    d.obj["downloads"] = BuildUnifiedDownloadsJson();
-
-    search::Json arArr = search::Json::makeArr();
-    for (const auto& ar : g_archive) arArr.arr.push_back(ar.toJson());
-    d.obj["archive"] = std::move(arArr);
-
-    search::Json hid = search::Json::makeObj();
-    for (const auto& [h, rules] : g_curtain.byHost) {
-        search::Json ra = search::Json::makeArr();
-        for (const auto& r : rules) ra.arr.push_back(r.toJson());
-        hid.obj[search::WideToUtf8(h)] = std::move(ra);
+    if (settings && page == L"tabs") d.obj["archiveCount"] = search::Json::makeNum((double)g_archive.size());
+    if (settings && page == L"profiles") {
+        search::Json profArr = search::Json::makeArr();
+        for (const auto& p : g_profiles.profiles) profArr.arr.push_back(p.toJson());
+        d.obj["profiles"] = std::move(profArr);
+        d.obj["activeProfileId"] = search::Json::makeWStr(g_profiles.activeProfileId);
     }
-    d.obj["hidden"] = std::move(hid);
-    d.obj["customFilters"] = search::Json::makeWStr(g_customFiltersCache);
+    if (settings && page == L"spaces") {
+        search::Json spArr = search::Json::makeArr();
+        for (const auto& s : g_spaces.spaces) spArr.arr.push_back(s.toJson());
+        d.obj["spaces"] = std::move(spArr);
+    }
+    if (settings && page == L"permissions") {
+        search::Json permArr = search::Json::makeArr();
+        for (const auto& rec : g_permissions.listAll()) permArr.arr.push_back(rec.toJson());
+        d.obj["permissions"] = std::move(permArr);
+        search::Json httpArr = search::Json::makeArr();
+        for (const auto& h : g_permissions.listHttpAllowedHosts()) httpArr.arr.push_back(search::Json::makeWStr(h));
+        d.obj["httpExceptions"] = std::move(httpArr);
+    }
+    if (route == L"archive") {
+        search::Json arArr = search::Json::makeArr();
+        for (const auto& ar : g_archive) arArr.arr.push_back(ar.toJson());
+        d.obj["archive"] = std::move(arArr);
+    }
+    if (settings && page == L"privacy") {
+        search::Json hid = search::Json::makeObj();
+        for (const auto& [h, rules] : g_curtain.byHost) {
+            search::Json ra = search::Json::makeArr();
+            for (const auto& r : rules) ra.arr.push_back(r.toJson());
+            hid.obj[search::WideToUtf8(h)] = std::move(ra);
+        }
+        d.obj["hidden"] = std::move(hid);
+        d.obj["customFilters"] = search::Json::makeWStr(g_customFiltersCache);
+    }
     d.obj["extensionActive"] = search::Json::makeBool(g_envExtensionsActive);
     d.obj["extensionRequested"] = search::Json::makeBool(g_extensionsEnabled);
 
@@ -2330,6 +2365,28 @@ static void HandleInternalMessage(Tab* t, ICoreWebView2WebMessageReceivedEventAr
 
     if (type == "ready") {
         HydrateInternalTab(t);
+    } else if (type == "internalRoute") {
+        const auto route = msg.getWStr("route");
+        const auto page = msg.getWStr("page");
+        static const std::set<std::wstring> tools{
+            L"bookmarks", L"history", L"downloads", L"passwords", L"archive", L"import"};
+        static const std::set<std::wstring> sections{
+            L"whatsNew", L"general", L"appearance", L"themes", L"tabs", L"performance",
+            L"browsing", L"spaces", L"profiles", L"passwords", L"privacy", L"permissions",
+            L"extensions", L"keyboard", L"about"};
+        if (route == L"settings") {
+            if (!sections.contains(page)) return;
+            if (g_prefs.lastSettingsPage != page) { g_prefs.lastSettingsPage = page; SavePrefs(); }
+            t->url = L"search://settings/" + page;
+        } else {
+            if (!tools.contains(route)) return;
+            t->url = L"search://" + route;
+        }
+        t->internalRoute = route;
+        t->internalPage = route == L"settings" ? page : L"";
+        t->title = InternalTitleFor(route);
+        HydrateInternalTab(t);
+        SyncChromeAndLayout();
     } else if (type == "listExtensions") {
         ShowExtensions(t->id);
     } else if (type == "loadExtension") {
@@ -3979,26 +4036,7 @@ static std::string BenchMemoryJson() {
     // WebView2's process API can omit helpers (for example Crashpad). Include
     // descendants from a single OS snapshot and de-duplicate before summing.
     const size_t apiCount = ids.size();
-    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    bool treeOk = false;
-    if (snapshot != INVALID_HANDLE_VALUE) {
-        PROCESSENTRY32W entry{sizeof(PROCESSENTRY32W)};
-        std::vector<std::pair<DWORD, DWORD>> edges;
-        if (Process32FirstW(snapshot, &entry)) {
-            do {
-                if (entry.th32ProcessID && entry.th32ParentProcessID)
-                    edges.emplace_back(entry.th32ParentProcessID, entry.th32ProcessID);
-            } while (Process32NextW(snapshot, &entry));
-            treeOk = GetLastError() == ERROR_NO_MORE_FILES;
-        }
-        CloseHandle(snapshot);
-        bool changed;
-        do {
-            changed = false;
-            for (auto [parent, child] : edges)
-                if (ids.contains(parent) && ids.insert(child).second) changed = true;
-        } while (changed);
-    }
+    const bool treeOk = IncludeOwnedDescendants(ids);
     unsigned long long commit = 0, privateWS = 0, workingSet = 0; int counted = 0;
     for (DWORD pid : ids) {
         HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, FALSE, pid);

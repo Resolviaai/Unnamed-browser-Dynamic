@@ -2,6 +2,7 @@
 param(
     [switch]$CoreTests,
     [switch]$AllTests,
+    [switch]$ExtensionSmoke,
     [switch]$Bench,
     [switch]$Prod,
     [string]$SdkPackage,
@@ -53,6 +54,22 @@ if ($AllTests -or $CoreTests) {
     $lib = Join-Path $sdk 'build\native\x64\WebView2LoaderStatic.lib'
     if (!(Test-Path -LiteralPath $header) -or !(Test-Path -LiteralPath $lib)) {
         throw "WebView2 SDK missing at $sdk"
+    }
+    if ($ExtensionSmoke) {
+        $target = Join-Path $build 'extensions_runtime.exe'
+        $batch = Join-Path $build 'compile-runtime.cmd'
+        $line = 'cl.exe /nologo /std:c++20 /O2 /MT /EHsc /W4 /utf-8 /DNOMINMAX /DUNICODE /D_UNICODE /I"' +
+            (Split-Path $header) + '" "' + (Join-Path $root 'tests\extensions_runtime.cpp') + '" /Fe:"' + $target +
+            '" /Fo:"' + (Join-Path $build 'extensions_runtime.obj') + '" /link "' + $lib +
+            '" ole32.lib oleaut32.lib user32.lib shlwapi.lib advapi32.lib winhttp.lib shell32.lib version.lib'
+        @('@echo off', ('call "' + $vcvars + '"'), 'if errorlevel 1 exit /b 1', $line, 'exit /b %errorlevel%') |
+            Set-Content -LiteralPath $batch -Encoding ascii
+        & cmd.exe /d /c ('"' + $batch + '"')
+        if ($LASTEXITCODE -ne 0) { throw 'Extension smoke compilation failed.' }
+        $temp = Join-Path $build ('runtime-' + [guid]::NewGuid().ToString('N'))
+        & $target $temp
+        if ($LASTEXITCODE -ne 0) { throw 'Extension smoke test failed.' }
+        return
     }
     $target = Join-Path $build $OutputName
     $iconRes = Join-Path $build 'search-icon.res'

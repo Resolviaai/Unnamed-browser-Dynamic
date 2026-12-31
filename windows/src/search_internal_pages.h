@@ -354,19 +354,14 @@ function ensureRail() {
 }
 
 function go(route, page) {
-  if (route === 'settings' && page === 'extensions') {
-    STATE.query = '';
-    STATE.confirmKey = '';
-    send('openUrl', {url:'search://settings/extensions'});
+  STATE.query = '';
+  STATE.confirmKey = '';
+  if (window.chrome?.webview) {
+    send('internalRoute', {route, page:page || ''});
     return;
   }
   STATE.route = route;
-  if (page) {
-    STATE.page = page;
-    send('setPref', {key:'settings.page', value:page});
-  }
-  STATE.query = '';
-  STATE.confirmKey = '';
+  STATE.page = page || '';
   const rs = document.getElementById('railSearch');
   if (rs) rs.value = '';
   updateRailActive();
@@ -461,7 +456,7 @@ function go(route, page) {
           ${swRow('Put inactive tabs to sleep', 'Lowers background WebView2 memory target and suspends idle tabs.', 'tabs.sleep', true)}
           ${segRow('Sleep pace', 'How quickly idle tabs drop memory.', 'tabs.sleep.pace', [['sooner','Sooner (10m)'],['normal','Normal (30m)'],['later','Later (2h)']], 'normal')}
           ${swRow('Dim sleeping tabs', 'Slightly fade suspended tabs in the sidebar.', 'tabs.sleep.dim', true)}
-          ${actionRow('Archived tabs', `${STATE.archive.length} recently closed tab(s)`, 'View Archive', 'go', 'data-route="archive"')}
+          ${actionRow('Archived tabs', `${STATE.archiveCount || 0} recently closed tab(s)`, 'View Archive', 'go', 'data-route="archive"')}
         </div>`;
 
     case 'performance': {
@@ -991,8 +986,23 @@ document.addEventListener('input', ev => {
 window.chrome?.webview?.addEventListener('message', event => {
   const data = event.data;
   if (!data || typeof data !== 'object') return;
+  if (data.route && (data.route !== STATE.route || data.page !== STATE.page)) {
+    for (const key of ['history','bookmarks','downloads','archive','profiles','spaces','permissions','httpExceptions'])
+      STATE[key] = [];
+    STATE.hidden = {};
+    STATE.customFilters = '';
+    STATE.extensions = null;
+    STATE.query = '';
+    STATE.confirmKey = '';
+    STATE.memory = null;
+    const input = document.getElementById('railSearch');
+    if (input) input.value = '';
+    const main = document.querySelector('.main');
+    if (main) main.scrollTop = 0;
+  }
   if (data.route) STATE.route = data.route;
-  if (data.page) STATE.page = data.page;
+  if (typeof data.page === 'string') STATE.page = data.page;
+  if (typeof data.archiveCount === 'number') STATE.archiveCount = data.archiveCount;
   if (data.prefs) STATE.prefs = data.prefs;
   if (data.bookmarks) STATE.bookmarks = data.bookmarks;
   if (data.history) STATE.history = data.history;
@@ -1009,7 +1019,7 @@ window.chrome?.webview?.addEventListener('message', event => {
     STATE.extensionError = !!data.extensionError;
     STATE.confirmKey = '';
   }
-  if (data.page === 'extensions' && data.extensionActive) send('listExtensions');
+  if (data.route === 'settings' && data.page === 'extensions' && data.extensionActive) send('listExtensions');
   if (data.archive) STATE.archive = data.archive;
   if (data.hidden) STATE.hidden = data.hidden;
   if (typeof data.customFilters === 'string') STATE.customFilters = data.customFilters;
