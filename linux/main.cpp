@@ -1,4 +1,6 @@
 #include "policy.hpp"
+#include "content_filter.hpp"
+#include "shared/tokens.hpp"
 #include <gtk/gtk.h>
 #include <webkit/webkit.h>
 #include <sys/stat.h>
@@ -7,6 +9,7 @@
 
 namespace {
 using dynamic_browser::allow_navigation;
+namespace tokens = dynamic_browser::tokens;
 constexpr auto app_id = "org.dynamicbrowser.Browser";
 constexpr auto name = "Unnamed browser(Dynamic)";
 struct Browser {
@@ -15,6 +18,8 @@ struct Browser {
     GtkNotebook* book{};
     GtkWidget *address{}, *back{}, *next{}, *reload{}, *notice{};
     WebKitNetworkSession* session{};
+    dynamic_browser::ContentFilter filters;
+    GtkWidget* filter_menu{};
     bool isolated{};
     ~Browser() { g_clear_object(&session); }
 };
@@ -104,10 +109,25 @@ gboolean deny(WebKitWebView*, WebKitPermissionRequest* request, gpointer) {
     webkit_permission_request_deny(request);
     return TRUE;
 }
+void ensure_session(Browser* b) {
+    if (b->session) return;
+    // Until encrypted, restart-persistent profiles pass review, each window
+    // keeps its own cookies in memory. Its tabs share only that session.
+    b->session = webkit_network_session_new_ephemeral();
+    webkit_network_session_set_persistent_credential_storage_enabled(b->session,FALSE);
+    webkit_network_session_set_tls_errors_policy(b->session,WEBKIT_TLS_ERRORS_POLICY_FAIL);
+    webkit_network_session_set_itp_enabled(b->session,TRUE);
+    webkit_website_data_manager_set_favicons_enabled(webkit_network_session_get_website_data_manager(b->session),TRUE);
+    g_signal_connect(b->session,"download-started",G_CALLBACK(+[](WebKitNetworkSession*, WebKitDownload* d, gpointer){
+        webkit_download_cancel(d);
+    }),nullptr);
+}
 void activate_view(Page* p) {
     if (p->web) return;
     auto b = p->browser;
-    auto web = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW,"network-session", b->session, nullptr));
+    ensure_session(b);
+    auto web = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW,"network-session", b->session,
+                                          "user-content-manager",b->filters.manager(),nullptr));
     p->web = WEBKIT_WEB_VIEW(g_object_ref_sink(web));
     auto settings = webkit_web_view_get_settings(web);
     webkit_settings_set_enable_developer_extras(settings,FALSE);
@@ -117,6 +137,10 @@ void activate_view(Page* p) {
     g_signal_connect(web,"permission-request",G_CALLBACK(deny),nullptr);
     g_signal_connect(web,"load-changed",G_CALLBACK(load_changed),p);
     g_signal_connect(web,"load-failed",G_CALLBACK(failed),p);
+    g_signal_connect(web,"web-process-terminated",G_CALLBACK(+[](WebKitWebView*, WebKitWebProcessTerminationReason, Page* page) {
+        note(page,"This page stopped unexpectedly. Reload to try again.");
+        refresh(page);
+    }),p);
     for (auto signal : {"notify::title","notify::favicon","notify::uri","notify::is-loading"})
         g_signal_connect(web,signal,G_CALLBACK(update),p);
     gtk_widget_set_hexpand(GTK_WIDGET(web),TRUE);
@@ -157,7 +181,7 @@ GtkWidget* field(Browser* b) {
     auto e = gtk_entry_new();
     gtk_entry_set_placeholder_text(GTK_ENTRY(e),"Search or enter address");
     gtk_entry_set_max_length(GTK_ENTRY(e),8192);
-    gtk_entry_set_input_hints(GTK_ENTRY(e),static_cast<GtkInputHints>(GTK_INPUT_HINT_NO_SPELLCHECK | GTK_INPUT_HINT_NO_EMOJI));
+    gtk_entry_set_input_hints(GTK_ENTRY(e),static_cast<GtkInputHints>(GTK_INPUT_HINT_NO_SPELLCHECK | GTK_INPUT_HINT_NO_EMOJI | GTK_INPUT_HINT_PRIVATE));
     g_signal_connect(e,"activate",G_CALLBACK(submit),b);
     return e;
 }
@@ -187,7 +211,7 @@ void add_tab(Browser* b, const std::string& uri) {
 
     auto tab = gtk_box_new(GTK_ORIENTATION_HORIZONTAL,6);
     p->icon = gtk_image_new_from_icon_name("web-browser-symbolic");
-    gtk_image_set_pixel_size(GTK_IMAGE(p->icon),16);
+    gtk_image_set_pixel_size(GTK_IMAGE(p->icon),static_cast<int>(tokens::kMarkSize));
     p->title = gtk_label_new("New tab");
     gtk_label_set_max_width_chars(GTK_LABEL(p->title),20);
     gtk_label_set_ellipsize(GTK_LABEL(p->title),PANGO_ELLIPSIZE_END);
@@ -247,17 +271,6 @@ Browser* create_window(GtkApplication* app, bool isolated, const std::string& ur
     auto b = new Browser{};
     b->app = app;
     b->isolated = isolated;
-    // Until encrypted, restart-persistent profiles pass review, each window
-    // keeps its own cookies in memory. Its tabs share only that session.
-    b->session = webkit_network_session_new_ephemeral();
-    webkit_network_session_set_persistent_credential_storage_enabled(b->session,FALSE);
-    webkit_network_session_set_tls_errors_policy(b->session,WEBKIT_TLS_ERRORS_POLICY_FAIL);
-    webkit_network_session_set_itp_enabled(b->session,TRUE);
-    webkit_website_data_manager_set_favicons_enabled(webkit_network_session_get_website_data_manager(b->session),TRUE);
-    g_signal_connect(b->session,"download-started",G_CALLBACK(+[](WebKitNetworkSession*, WebKitDownload* d, gpointer){
-        webkit_download_cancel(d);
-    }),nullptr);
-
     b->window = GTK_WINDOW(gtk_application_window_new(app));
     g_object_set_data_full(G_OBJECT(b->window),"browser",b,[](gpointer ptr){delete static_cast<Browser*>(ptr);});
     gtk_window_set_title(b->window,isolated ? "Private — Unnamed browser(Dynamic)" : name);
@@ -274,8 +287,9 @@ Browser* create_window(GtkApplication* app, bool isolated, const std::string& ur
     gtk_widget_set_hexpand(b->address,TRUE);
     gtk_entry_set_icon_from_icon_name(GTK_ENTRY(b->address),GTK_ENTRY_ICON_PRIMARY,"system-search-symbolic");
     if (isolated) append(gtk_label_new("Private"));
-    append(button("list-add-symbolic","New tab · Ctrl+T",G_CALLBACK(+[](GtkButton*,Browser* s){add_tab(s);}),b));
-    append(button("channel-secure-symbolic","New private window · Ctrl+Shift+N",
+    append(b->filter_menu = b->filters.menu());
+    append(button("list-add-symbolic","New tab (Ctrl+T)",G_CALLBACK(+[](GtkButton*,Browser* s){add_tab(s);}),b));
+    append(button("channel-secure-symbolic","New private window (Ctrl+Shift+N)",
                   G_CALLBACK(+[](GtkButton*,Browser* s){create_window(s->app,true);}),b));
     gtk_box_append(GTK_BOX(column),bar);
     b->notice = gtk_label_new("");
@@ -299,12 +313,16 @@ Browser* create_window(GtkApplication* app, bool isolated, const std::string& ur
 
 void style(GtkApplication*, gpointer) {
     auto css = gtk_css_provider_new();
-    gtk_css_provider_load_from_data(css,
-        ".toolbar {padding:6px 10px;} .toolbar entry {min-height:32px; border-radius:8px;}"
-        "notebook > header {padding:2px 6px;} notebook > header tab {padding:2px 8px; min-height:30px;}"
+    // Keep platform-independent measurements in shared/tokens.hpp. GTK scales logical pixels.
+    auto px = [](float n){return std::to_string(static_cast<int>(n)) + "px";};
+    const auto style = ".toolbar {padding:6px " + px(tokens::kSidePadding) + ";}"
+        ".toolbar entry {min-height:" + px(tokens::kStripHeight - 12) + "; border-radius:8px;}"
+        "notebook > header {padding:2px 6px;} notebook > header tab {padding:2px 8px; min-height:" +
+            px(tokens::kTopTabHeight) + ";}"
         "notebook > header tab button {padding:2px; min-width:20px; min-height:20px;}"
         ".center-search {font-size:15.5px; padding:0 18px; border-radius:12px;}"
-        ".dim-label {font-size:11px;} .warning {padding:6px;}",-1);
+        ".dim-label {font-size:" + px(tokens::kSmallFontSize) + ";} .warning {padding:6px;}";
+    gtk_css_provider_load_from_data(css,style.c_str(),-1);
     gtk_style_context_add_provider_for_display(gdk_display_get_default(),GTK_STYLE_PROVIDER(css),
                                               GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
     g_object_unref(css);
@@ -316,14 +334,18 @@ void smoke(GtkApplication* app,gpointer) {
     auto normal = create_window(app,false);
     auto priv = create_window(app,true);
     auto fail = [app]{g_application_quit(G_APPLICATION(app));};
+    if (normal->session || priv->session) return fail();
+    add_tab(normal);
+    if (normal->session || current(normal)->web || gtk_notebook_get_n_pages(normal->book)!=2) return fail();
+    close_tab(current(normal));
+    ensure_session(priv);
+    ensure_session(normal);
     if (normal->session == priv->session || !webkit_network_session_is_ephemeral(priv->session) ||
         !webkit_network_session_is_ephemeral(normal->session) ||
         webkit_network_session_get_persistent_credential_storage_enabled(normal->session) ||
         webkit_network_session_get_tls_errors_policy(normal->session) != WEBKIT_TLS_ERRORS_POLICY_FAIL) return fail();
     if (!current(normal) || current(normal)->web) return fail();
-    add_tab(normal);
-    if (gtk_notebook_get_n_pages(normal->book)!=2) return fail();
-    close_tab(current(normal));
+    normal->filters.test_apply(normal->filter_menu,"tracker.example.org, ads.example.org");
     auto p=current(normal);
     if (!p || gtk_notebook_get_n_pages(normal->book)!=1) return fail();
     activate_view(p);
@@ -334,7 +356,22 @@ void smoke(GtkApplication* app,gpointer) {
             g_application_quit(G_APPLICATION(page->browser->app));
         }
     }),p);
-    webkit_web_view_load_html(p->web,"<!doctype html><title>Offline test</title><p>Loaded</p>",nullptr);
+    g_timeout_add(25,+[](gpointer data)->gboolean{
+        auto b = static_cast<Browser*>(data);
+        if (b->filters.pending()) return G_SOURCE_CONTINUE;
+        auto web = current(b)->web;
+        if (!b->filters.active() || webkit_web_view_get_user_content_manager(web) != b->filters.manager()) {
+            g_application_quit(G_APPLICATION(b->app));
+            return G_SOURCE_REMOVE;
+        }
+        b->filters.test_apply(b->filter_menu,"");
+        if (b->filters.active()) {
+            g_application_quit(G_APPLICATION(b->app));
+            return G_SOURCE_REMOVE;
+        }
+        webkit_web_view_load_html(web,"<!doctype html><title>Offline test</title><p>Loaded</p>",nullptr);
+        return G_SOURCE_REMOVE;
+    },normal);
     g_timeout_add_seconds(30, +[](gpointer data)->gboolean{
         g_application_quit(G_APPLICATION(data)); return G_SOURCE_REMOVE;
     },app);

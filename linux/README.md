@@ -8,16 +8,37 @@ For Ubuntu 24.04, install the build and test dependencies.
 
 ```sh
 sudo apt-get update
-sudo apt-get install cmake ninja-build g++ pkg-config libgtk-4-dev libwebkitgtk-6.0-dev python3 dbus-daemon xvfb xauth desktop-file-utils
+sudo apt-get install git cmake ninja-build g++ pkg-config libgtk-4-dev libwebkitgtk-6.0-dev python3 dbus-daemon xvfb xauth desktop-file-utils
 ```
 
 On Arch or CachyOS, use a fully updated system with these packages.
 
 ```sh
-sudo pacman -Syu --needed base-devel cmake ninja pkgconf gtk4 webkitgtk-6.0 python dbus xorg-server-xvfb xorg-xauth desktop-file-utils
+sudo pacman -Syu --needed git base-devel cmake ninja pkgconf gtk4 webkitgtk-6.0 python dbus xorg-server-xvfb xorg-xauth desktop-file-utils
 ```
 
-Run from the project root as a normal user.
+## Get the source and update it
+
+On the Linux computer, use a private-repo account with read access. Clone once if needed. The folder with both `linux/` and `windows/` is the repository root.
+
+```sh
+git clone https://github.com/Resolviaai/Unnamed-browser-Dynamic.git "$HOME/Dynamic"
+cd "$HOME/Dynamic"
+bash linux/update.sh --run
+```
+
+For later updates, close the running app, then run the following from that same clone.
+
+```sh
+cd "$HOME/Dynamic"
+bash linux/update.sh --pull --install --run
+```
+
+The helper pulls only with `--pull` on a clean `main` branch. It stops on a failed build or test. Omit `--install` to skip updating the desktop copy in `~/.local`. Omit `--run` to skip launching the local build. A GitHub push triggers the configured CI workflows. Each machine still needs to pull and rebuild. Shared tokens update both shells when rebuilt. Engine-specific changes need a separate implementation.
+
+### Manual build
+
+Run from the project root as a normal user. These commands use the existing checkout.
 
 ```sh
 cmake -S linux -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
@@ -31,6 +52,16 @@ For a per-user desktop install, run `cmake --install build/linux --prefix "$HOME
 ## Use
 
 Ctrl+L focuses the address field. Ctrl+T creates a tab. Ctrl+W closes one. Ctrl+Tab switches tabs. Ctrl+Shift+N opens a separate private window. Alt+Left and Alt+Right navigate. Ctrl+R reloads. The toolbar stops a pending load. The launcher accepts one HTTPS URL. A submitted plain search goes to Google. No keystroke suggestions are sent.
+
+### Content filters
+
+Open **Content filters** in the toolbar. Paste up to 64 comma-separated exact ASCII hostnames, for example `ads.example.org, metrics.example.org`, then choose **Apply**. Reload existing pages. Apply an empty list and reload to turn filtering off. Each window has an independent list.
+
+WebKit compiles a bounded set of third-party HTTP(S) blocking rules locally. Wildcards, URLs, scripts and raw JSON are rejected. A failed update leaves the last valid rules active. The compiler uses a private temporary folder in `XDG_RUNTIME_DIR` and unlinks the files when compilation finishes. A forced exit during compilation can leave temporary files until the desktop session ends. The filter is optional. It does not load Chrome MV3 packages.
+
+### Test coverage
+
+The portable policy test covers navigation, unsafe search input and rule generation. The separate GTK smoke test checks blank windows defer network session creation, sessions remain ephemeral, filter compilation and removal complete, and an offline page loads. Verify network blocking on a controlled third-party fixture before claiming measured blocking effectiveness.
 
 ## Current boundaries
 

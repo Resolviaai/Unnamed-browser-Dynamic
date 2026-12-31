@@ -1,4 +1,5 @@
 #include "policy.hpp"
+#include "blocking_rules.hpp"
 #include <initializer_list>
 #include <iostream>
 #include <string>
@@ -75,6 +76,24 @@ int main() {
     check(input_uri("https://example.com/oauth2callback?code=abc") ==
               "https://example.com/oauth2callback?code=abc",
           "direct OAuth callback URL not redirected to search");
+    using dynamic_browser::blocking_rules;
+    check(blocking_rules("  Ads.Example.org ") ==
+        R"([{"trigger":{"load-type":["third-party"],"url-filter":"^https?://ads\\.example\\.org[:/]"},"action":{"type":"block"}}])",
+        "only match third-party HTTP(S) on the exact host");
+    check(blocking_rules("a.test, b.test").find("},{") != std::string::npos,
+          "compile multiple hosts");
+    for (const auto invalid : {
+        ""sv, "localhost"sv, "a.test,"sv, ",a.test"sv, "a..test"sv, "a.test."sv,
+        "-a.test"sv, "a-.test"sv, ".a.test"sv, "a.test-"sv, "a.test/path"sv,
+        "a.test:80"sv, "https://a.test"sv, "x@y.test"sv, "*.test"sv,
+        "a.test\nb.test"sv, "a.test\0b.test"sv, "a.test\"}"sv, "a\\.test"sv,
+    }) check(blocking_rules(invalid).empty(), "reject ambiguous or executable filter data");
+    check(blocking_rules(std::string(64,'a')+".test").empty(), "bound DNS label");
+    check(blocking_rules(std::string(4096,' ')+ "a.test").empty(), "bound source size");
+    std::string hosts = "ads.test";
+    for (int i = 1; i < dynamic_browser::filter_host_limit; ++i) hosts += ",ads.test";
+    check(!blocking_rules(hosts).empty(), "accept maximum rule count");
+    check(blocking_rules(hosts+",ads.test").empty(), "bound rule count");
     std::cout << checks - failures << " of " << checks << " checks passed\n";
     return failures ? 1 : 0;
 }
