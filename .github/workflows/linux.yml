@@ -1,0 +1,37 @@
+name: Linux GTK browser
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install build and display dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build g++ pkg-config libgtk-4-dev libwebkitgtk-6.0-dev \
+            python3 dbus-daemon xvfb xauth desktop-file-utils \
+            fonts-dejavu-core bubblewrap xdg-dbus-proxy
+      - name: Build browser and test binaries
+        run: |
+          cmake -S linux -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build/linux --parallel 2
+      - name: Test policy and isolated browser
+        run: ctest --test-dir build/linux --output-on-failure
+      - name: Check staged installation
+        run: |
+          cmake --install build/linux --prefix "$RUNNER_TEMP/dynamic"
+          cd "$RUNNER_TEMP/dynamic"
+          desktop-file-validate share/applications/org.dynamicbrowser.Browser.desktop
+          test -x bin/dynamic-browser
+          test -s share/icons/hicolor/1024x1024/apps/dynamic-browser.png

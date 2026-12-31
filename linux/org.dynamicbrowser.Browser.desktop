@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Unnamed browser(Dynamic)
+GenericName=Web Browser
+Exec=dynamic-browser %u
+Icon=dynamic-browser
+Terminal=false
+Categories=Network;WebBrowser;
+MimeType=x-scheme-handler/https;

@@ -1,0 +1,42 @@
+# Build output — build.sh regenerates all of this.
+.build/
+build/
+.swiftpm/
+*.xcuserstate
+.DS_Store
+
+# Python's bytecode cache, left in Tests/ by the probe scripts.
+__pycache__/
+
+# Signing material that's tied to one Apple Developer account and should
+# never be committed, even though the scripts happily run without it.
+*.provisionprofile
+*.p12
+*.mobileprovision
+
+
+# Local browsers, credentials and toolchain caches
+windows/.sdk/
+windows/backup/
+backup/
+*.WebView2/
+**/User Data/
+**/Login Data
+**/Cookies
+**/History
+**/Local State
+*.key
+*.pfx
+.env
+.env.*
+!.env.example
+*.exe
+*.obj
+*.pdb
+*.nupkg
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.zip
+*.bundle
+

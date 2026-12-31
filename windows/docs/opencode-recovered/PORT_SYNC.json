@@ -1,0 +1,15 @@
+{
+  "purpose": "Maps each Windows port file to its macOS source of truth. Update upstream SHA on each sync; run drift check per upstream release.",
+  "upstreamRepo": "driceroland/Search",
+  "upstreamShaAtPortStart": "92ae8dfb (v1.0.31)",
+  "mappings": [
+    {"windows": "windows/src/main.cpp", "source": "Sources/Search (App.swift, Tab.swift, Browser.swift — prototype shell, to be split per-module in Phase 1)", "tier": 2, "status": "prototype"},
+    {"windows": "windows/resources/design-tokens (planned)", "source": "Sources/Search/Design.swift", "tier": 0, "status": "planned"},
+    {"windows": "windows/resources/icons (planned)", "source": "Sources/Search/Icons.swift, SideIcons.swift, Octicons.swift", "tier": 0, "status": "planned"},
+    {"windows": "windows/bench/compat.py", "source": "Tests/*.py methodology (perf_many_tabs.py, mem_at_rest.py)", "tier": 0, "status": "prototype"}
+  ],
+  "notes": [
+    "Sources/ and Tests/ are untouched by the Windows port.",
+    "Tier 1 pure-logic files (40) map 1:1 once the Swift-vs-C++ decision from experiment S2 lands; add rows here then."
+  ]
+}
