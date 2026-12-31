@@ -8,10 +8,29 @@ Priority order is speed, low RAM and CPU, stability, upstream reuse, then minima
 
 | Area | Current code and evidence | Next step |
 | --- | --- | --- |
-| Linux | [Build instructions](linux/README.md), [GTK4 shell](linux/main.cpp), [policy](linux/policy.hpp), [CI](.github/workflows/linux.yml). 48 portable C++ policy checks passed on Windows MSVC. | Require a successful Ubuntu build and isolated WebKit smoke run before treating the shell as tested. Also run on Wayland and X11. |
-| Windows | [Recovered source](windows/src/main.cpp), [sign-in changes](windows/docs/SECURE-LOGIN.md). Recreated SelectionAfterClose and 2,879 passing core checks. 13 isolated security checks and built-in JS syntax passed. | Full release requires WebView2 SDK 1.0.4443.33 plus MSVC and Windows SDK. Run against disposable profiles. Do not use R4 for credential testing. |
+| Linux | [Build instructions](linux/README.md), [GTK4 shell](linux/main.cpp), [policy](linux/policy.hpp), [shared privacy filter](shared/privacy.hpp), [CI](.github/workflows/linux.yml). Commit `fb95b38` compiled cleanly under GCC `-Wall -Wextra -Wpedantic` on `ubuntu-24.04` (run `52961076345`), passed `navigation-policy` and booted WebKitGTK with the `bwrap` sandbox enabled (scoped CI AppArmor profile for `/usr/bin/bwrap`). Only `isolated.py`'s temp-dir cleanup raced `mesa_shader_cache` on exit (fixed in follow-up commit). | Confirm the follow-up CI run passes `isolated-browser` and staged install. Also test manually on Wayland and X11 with real hardware GPU. |
+| Windows | [Recovered source](windows/src/main.cpp), [sign-in changes](windows/docs/SECURE-LOGIN.md). `MayRememberPage` now delegates directly to `shared/privacy.hpp` (`dynamic_browser::sensitive_url`) so Windows and Linux share one privacy filter. Recreated `SelectionAfterClose` and 2,879 passing core checks (prior checkpoint). | Full release requires WebView2 SDK `1.0.4443.33` plus MSVC and Windows SDK (not rebuilt in this pass; `C:` had ~4.05 GB free). Run against disposable profiles. Do not use R4 for credential testing. |
+| Shared Core | [shared/privacy.hpp](shared/privacy.hpp) is now included by both `linux/policy.hpp` (plus `linux/main.cpp` credential-block UX) and `windows/src/main.cpp` (`MayRememberPage`). | Gradually move more pure C++20 logic (bookmark/history schemas, URL normalization, search providers, filter rules, prefs schema) into `shared/` so Windows and Linux update together automatically. |
 | macOS | Surviving original Swift sources and tests are preserved. | Build on a Mac. No macOS changes or verification in this recovery pass. |
 | Plan | [Cross-platform roadmap](windows/docs/CROSS-PLATFORM-PLAN.md), [v5](windows/docs/opencode-recovered/WINDOWS11-PLAN.md), [upstream issue matrix](windows/docs/opencode-recovered/REGRESSION-MATRIX.md), [mapping](windows/docs/opencode-recovered/PORT_SYNC.json). | Treat files under opencode-recovered as historical evidence only. Compile windows/src, never that archived main.cpp. Some links in old notes point to lost files. |
+
+## Verification checkpoint (31 December 2026)
+
+- **GitHub repo:** `https://github.com/Resolviaai/Unnamed-browser-Dynamic` verified **PRIVATE** via `gh repo view`, authenticated as `Resolviaai`.
+- **Commit `8420117` (prior):** 1,816 tracked files already pushed. CI run `52958550824` failed because Ubuntu 24.04 AppArmor (`kernel.apparmor_restrict_unprivileged_userns=1`) blocked `/usr/bin/bwrap` inside WebKitGTK's sandbox.
+- **Commit `fb95b38`:** Added `shared/privacy.hpp` (wired into both Linux and Windows), updated `linux/tests/policy_test.cpp` with OAuth/double-encoded/bearer checks, added `GTK_A11Y=none` to `isolated.py`, and added a scoped `/etc/apparmor.d/bwrap-ci` profile in `.github/workflows/linux.yml` (keeping WebKitGTK's sandbox **enabled** — never set `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS`). CI run `52961076345`: build succeeded, `navigation-policy` passed, `bwrap` sandbox ran, `isolated-browser` failed only on `OSError: [Errno 39] Directory not empty: 'mesa_shader_cache'` during temp-dir teardown.
+- **Secret scan:** Scanned `Dynamic` text files (`<=2 MB`); 1 match in upstream `Tests/SearchTests/EngineSuggestTests.swift` (`AKIAIOSFOD...` AWS documentation dummy fixture). Zero real secrets detected.
+- **License & notices:** `LICENSE` (1,091 B) and `THIRD_PARTY_NOTICES.md` (20,129 B) are **retained** intact as required by upstream MIT license. Do **not** strip third-party copyright or license notices; rebrand only product-owned UI strings/assets.
+- **Disk space warning:** `C:` had **4.05 GB free** at inspection time. Avoid downloading large SDKs/toolchains onto `C:` before freeing space.
+- **Local safe backups (do not delete):** `C:\CODE\search-browser\` (recovered baseline), `C:\RecoveredDownloads\` (25 personal items, 295.16 MB), `C:\CODE\search-browser\backup\Search-quality-r4.exe`.
+- **Windows Hello note:** `windows/src/main.cpp` still includes `search_vault.h` only for `PasswordVault::isHelloAvailable()` (line ~2107) and exposes `CMD_HELLO_TEST` (`https://search-hello.test/index.html`). It no longer opens the legacy DPAPI vault. Verify actual WebAuthn/passkey registration and sign-in manually on a supported site once rebuilt with WebView2 SDK `1.0.4443.33`.
+
+## Keep Windows and Linux in sync (agent workflow)
+
+1. Put platform-independent C++20 logic under `shared/` (header-only or pure CMake targets with zero Win32/GTK/WebKit includes).
+2. Include it directly from `windows/src/` and `linux/` (`linux/CMakeLists.txt` already includes `${CMAKE_CURRENT_SOURCE_DIR}/..`).
+3. Put regression tests in `linux/tests/` (and Windows unit tests) covering every `shared/` header so CI catches regressions on every push.
+4. Keep OS-specific UI/engine adapters thin (`windows/src/main.cpp` + `d2d_chrome.h` for Win32/Direct2D/WebView2; `linux/main.cpp` for GTK4/WebKitGTK 6.0).
 
 ## Security state
 
