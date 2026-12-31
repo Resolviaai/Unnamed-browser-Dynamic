@@ -369,6 +369,7 @@ function go(route, page) {
         <div class="card">
           ${actionRow('Downloads folder', STATE.prefs.downloads || 'Default Windows Downloads folder', 'Open Folder', 'send', 'data-rpc="openDownloadsFolder"')}
           ${swRow('Ask where to save each file', 'Show the save dialog before downloading.', 'downloads.ask', false)}
+          ${swRow('Open PDF downloads in a tab', 'Show PDFs the site sends as downloads in a tab instead of saving them.', 'pdf.openInTab', false)}
           ${selRow('Max parallel connections', 'Segments per large Range-capable download (1–16).', 'downloads.maxConnections', [['1','1'],['2','2'],['4','4'],['6','6'],['8','8 (default)'],['12','12'],['16','16']], 8, true)}
           ${segRow('Open downloads', 'Where your download list appears.', 'downloads.open', [['tab','In a tab'],['panel','Manage now']], 'tab')}
         </div>`;

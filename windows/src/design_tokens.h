@@ -14,7 +14,8 @@ namespace search_ui {
 inline constexpr float kSideWidthDefault = 232.0f;
 inline constexpr float kSideWidthMin = 120.0f; // matches Design.swift narrow icon-strip mode
 inline constexpr float kSideWidthMax = 420.0f;
-inline constexpr float kStripHeight = 44.0f; // compacted from 52: less dead space above the page
+inline constexpr float kStripHeight = 44.0f; // sidebar header zone (compacted from 52)
+inline constexpr float kTopStripHeight = 40.0f; // tabs-across-top strip: page starts higher (was 52)
 inline constexpr float kCompactStripHeight = 36.0f;
 inline constexpr float kTopTabHeight = 28.0f;
 inline constexpr float kCardGap = 8.0f;
@@ -38,6 +39,9 @@ inline constexpr float kFootHeight = 38.0f;
 inline constexpr float kFindBarHeight = 36.0f;
 inline constexpr float kSplitDivider = 6.0f;
 inline constexpr float kLoadBarHeight = 2.0f;
+inline constexpr float kCaptionButtonWidth = 46.0f;  // standard Windows caption button width
+inline constexpr float kCaptionStripHeight = 32.0f;  // frameless caption button row height
+inline constexpr float kCaptionReserveWidth = 138.0f; // 3 * kCaptionButtonWidth (min/max/close)
 
 // Motion timing constants (interruptible ease-out, zero bounce, zero idle timers).
 namespace motion {

@@ -833,6 +833,7 @@ struct Preferences {
     double pageZoom = 1.0;
     bool readerFollows = true;
     bool pdfToolbarEnabled = true;
+    bool pdfOpenInTab = false; // open PDF downloads in a tab instead of saving (#672)
     std::wstring screenshotMode = L"save_and_copy"; // save, copy, save_and_copy
     bool hidingShapes = false;
     bool wheelZoom = false;
@@ -956,6 +957,7 @@ struct Preferences {
         pageZoom = std::clamp(j.getNum("pageZoom", pageZoom), 0.5, 3.0);
         readerFollows = j.getBool("reader.follows", readerFollows);
         pdfToolbarEnabled = j.getBool("pdf.toolbar", pdfToolbarEnabled);
+        pdfOpenInTab = j.getBool("pdf.openInTab", pdfOpenInTab);
         assignEnum("screenshot.mode", screenshotMode, {L"save", L"copy", L"save_and_copy"});
         hidingShapes = j.getBool("hiding.shapes", hidingShapes);
         wheelZoom = j.getBool("wheel.zoom", wheelZoom);
@@ -1058,6 +1060,7 @@ struct Preferences {
         j.obj["pageZoom"] = Json::makeNum(pageZoom);
         j.obj["reader.follows"] = Json::makeBool(readerFollows);
         j.obj["pdf.toolbar"] = Json::makeBool(pdfToolbarEnabled);
+        j.obj["pdf.openInTab"] = Json::makeBool(pdfOpenInTab);
         j.obj["screenshot.mode"] = Json::makeWStr(screenshotMode);
         j.obj["hiding.shapes"] = Json::makeBool(hidingShapes);
         j.obj["wheel.zoom"] = Json::makeBool(wheelZoom);
@@ -1181,6 +1184,7 @@ struct Preferences {
         else if (key == "pageZoom" && val.type == Json::Num) pageZoom = std::clamp(val.num, 0.5, 3.0);
         else if (key == "reader.follows" && val.type == Json::Bool) readerFollows = val.b;
         else if (key == "pdf.toolbar" && val.type == Json::Bool) pdfToolbarEnabled = val.b;
+        else if (key == "pdf.openInTab" && val.type == Json::Bool) pdfOpenInTab = val.b;
         else if (key == "screenshot.mode") return applyEnum(screenshotMode, {L"save", L"copy", L"save_and_copy"});
         else if (key == "hiding.shapes" && val.type == Json::Bool) hidingShapes = val.b;
         else if (key == "wheel.zoom" && val.type == Json::Bool) wheelZoom = val.b;

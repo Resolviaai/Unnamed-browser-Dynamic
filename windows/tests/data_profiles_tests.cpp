@@ -184,6 +184,7 @@ int main() {
         p.animationsEnabled = false;
         p.reduceMotion = true;
         p.pdfToolbarEnabled = false;
+        p.pdfOpenInTab = true;
         p.screenshotMode = L"copy";
         p.activeProfileId = L"Work";
         p.startupSessionRestore = false;
@@ -207,6 +208,9 @@ int main() {
         CHECK(q.reduceMotion == true);
         CHECK(!q.shouldAnimate());
         CHECK(q.pdfToolbarEnabled == false);
+        CHECK(q.pdfOpenInTab == true);
+        CHECK(q.applyKey("pdf.openInTab", search::Json::makeBool(false)));
+        CHECK(q.pdfOpenInTab == false);
         CHECK(q.screenshotMode == L"copy");
         CHECK(q.activeProfileId == L"Work");
         CHECK(q.startupSessionRestore == false);

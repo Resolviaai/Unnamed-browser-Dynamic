@@ -52,6 +52,7 @@ enum class HitKind {
     PermAllow, PermDeny, PermDismiss,
     TabScrollThumb,
     PopupItem,
+    CaptionMin, CaptionMax, CaptionClose,
 };
 
 struct HitRect {
@@ -157,6 +158,7 @@ struct PopupMenuItem {
 
 struct ChromeState {
     bool fullscreen = false;
+    bool windowZoomed = false; // frameless caption buttons draw restore glyph when true
     bool canBack = false;
     bool canFwd = false;
     bool activeLoading = false;
@@ -180,6 +182,8 @@ struct ChromeState {
     int activeBlockedCount = 0;
     int scrollY = 0;
     int maxScrollY = 0;
+    float scrollTargetY = 0.0f; // smooth-wheel animation target (resynced to scrollY when idle)
+    uint64_t scrollWheelTickMs = 0;
     bool scrollBarHovered = false;
     bool showQuick = false;
     std::wstring quickQuery;
@@ -332,7 +336,7 @@ public:
     }
 
     // Advance all interruptible ease-out transitions. Safe to call from animation timer or render().
-    bool tickAnimation(uint64_t nowMs, const search::Preferences& prefs, const ChromeState& st) {
+    bool tickAnimation(uint64_t nowMs, const search::Preferences& prefs, ChromeState& st) { // non-const: eases scrollY
         if (lastAnimTickMs_ == 0) {
             lastAnimTickMs_ = nowMs;
             syncInstant(prefs, st);
@@ -471,6 +475,25 @@ public:
             moving |= search_ui::motion::approach(tipAlpha_, 0.0f, dtSec, 90.0f, instant);
         }
 
+        // Smooth mouse-wheel scrolling: ease scrollY toward the wheel target
+        // while the wheel is the last input; resync to programmatic scrolls
+        // (keyboard navigation, thumb drags) once the wheel goes idle.
+        if (instant || st.reduceMotion) {
+            st.scrollTargetY = (float)st.scrollY;
+        } else if (nowMs - st.scrollWheelTickMs > 600) {
+            st.scrollTargetY = (float)st.scrollY;
+        } else {
+            float before = (float)st.scrollY;
+            float cur = before;
+            search_ui::motion::approach(cur, st.scrollTargetY, dtSec, 90.0f, false, 0.5f);
+            st.scrollY = (int)std::lround(cur);
+            if (std::fabs(cur - st.scrollTargetY) < 1.0f) {
+                st.scrollY = (int)std::lround(st.scrollTargetY);
+                st.scrollTargetY = (float)st.scrollY;
+            }
+            moving |= (st.scrollY != (int)before);
+        }
+
         animNeedsMore_ = moving || anySpinner;
         return animNeedsMore_;
     }
@@ -516,8 +539,10 @@ public:
             m.addrEditRect = D2D1::RectF(m.addrPillRect.left + leadReserve, m.addrPillRect.top + 4.0f,
                                          (std::max)(m.addrPillRect.left + leadReserve + 1.0f, m.addrPillRect.right - trailReserve),
                                          m.addrPillRect.bottom - 4.0f);
+            // Frameless: caption buttons live in a draggable strip above the stage.
+            m.stageRect.top += search_ui::kCaptionStripHeight;
         } else {
-            const float stripH = prefs.compactStrip ? search_ui::kCompactStripHeight : search_ui::kStripHeight;
+            const float stripH = prefs.compactStrip ? search_ui::kCompactStripHeight : search_ui::kTopStripHeight;
             m.topStripRect = D2D1::RectF(0, 0, dipW, stripH);
             m.stageRect = D2D1::RectF(gap, stripH, (std::max)(gap + 1.0f, dipW - gap), (std::max)(stripH + 1.0f, dipH - gap));
             float cy = stripH * 0.5f;
@@ -644,6 +669,7 @@ public:
             if (layout_.showSide) drawSidebar(th, prefs, st);
             else drawTopStrip(th, prefs, st);
             if (prefs.bookmarksBar) drawBookmarksBar(th, st);
+            drawCaptionButtons(th, st);
         }
 
         drawStageCard(th, prefs, st);
@@ -1659,6 +1685,43 @@ private:
         target_->PopAxisAlignedClip();
     }
 
+    // Frameless caption buttons (minimize / maximize-restore / close) at the
+    // window's top-right, in the standard Windows positions and sizes.
+    void drawCaptionButtons(const search_ui::Theme& th, const ChromeState& st) {
+        if (st.fullscreen || layout_.client.right <= 0.0f) return;
+        const float bw = search_ui::kCaptionButtonWidth;
+        const float bh = search_ui::kCaptionStripHeight;
+        float x = layout_.client.right - search_ui::kCaptionReserveWidth;
+        const HitKind kinds[3] = {HitKind::CaptionMin, HitKind::CaptionMax, HitKind::CaptionClose};
+        for (int i = 0; i < 3; ++i) {
+            const HitKind kind = kinds[i];
+            D2D1_RECT_F rc = D2D1::RectF(x, 0.0f, x + bw, bh);
+            hits_.push_back({kind, rc, i, {}});
+            const bool hov = isHover(st, kind, i);
+            const float cx = x + bw * 0.5f, cy = bh * 0.5f;
+            if (kind == HitKind::CaptionClose && hov) {
+                fillRound(rc, 0.0f, search_ui::RGBA{0.91f, 0.16f, 0.13f, 1.0f});
+                drawIcon("close", cx, cy, search_ui::RGBA{1.0f, 1.0f, 1.0f, 1.0f}, 0.72f);
+            } else {
+                if (hov) fillRound(rc, 0.0f, st.pressed ? th.press : th.hover, 1.0f);
+                if (kind == HitKind::CaptionMin) {
+                    line(cx - 5.0f, cy, cx + 5.0f, cy, th.ink, 1.2f);
+                } else if (kind == HitKind::CaptionMax) {
+                    if (st.windowZoomed) {
+                        strokeRound(D2D1::RectF(cx - 3.0f, cy - 5.0f, cx + 5.0f, cy + 3.0f), 0.8f, th.ink, 1.1f);
+                        fillRound(D2D1::RectF(cx - 5.0f, cy - 3.0f, cx + 3.0f, cy + 5.0f), 0.8f, th.frame);
+                        strokeRound(D2D1::RectF(cx - 5.0f, cy - 3.0f, cx + 3.0f, cy + 5.0f), 0.8f, th.ink, 1.1f);
+                    } else {
+                        strokeRound(D2D1::RectF(cx - 4.5f, cy - 4.5f, cx + 4.5f, cy + 4.5f), 0.8f, th.ink, 1.1f);
+                    }
+                } else {
+                    drawIcon("close", cx, cy, th.ink, 0.72f);
+                }
+            }
+            x += bw;
+        }
+    }
+
     void drawTopStrip(const search_ui::Theme& th, const search::Preferences& prefs, ChromeState& st) {
         const auto tr = layout_.topStripRect;
         const float door = search_ui::kDoorSize;
@@ -1714,8 +1777,8 @@ private:
             }
         }
 
-        // Right utility buttons (parity with sidebar!)
-        float rx = tr.right - 10.0f - door;
+        // Right utility buttons (parity with sidebar!), clear of the caption buttons
+        float rx = tr.right - search_ui::kCaptionReserveWidth - 10.0f - door;
         drawDoor(th, st, D2D1::RectF(rx, dy, rx + door, dy + door), HitKind::Menu, "dots", true, -1, false, L"Menu"); rx -= 28;
         drawProfileButton(th, st, D2D1::RectF(rx, dy, rx + door, dy + door)); rx -= 28;
         drawDoor(th, st, D2D1::RectF(rx, dy, rx + door, dy + door), HitKind::FootSettings, "gear", true, -1, false, L"Settings"); rx -= 28;

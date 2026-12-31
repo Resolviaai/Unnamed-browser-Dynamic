@@ -433,6 +433,7 @@ static bool g_benchDone = false;
 static bool g_blankBench = false;
 static unsigned g_blankCount = 1;
 static bool g_captureShell = false;
+static bool g_benchTopLayout = false; // --top-layout: bench captures in tabs-across-top mode
 static std::wstring g_themeOverride; // --theme light|dark
 static int g_benchPasswordAutosave = -1;
 static double g_tabsCreatedMs = 0;
@@ -1394,6 +1395,7 @@ static void RebuildQuickItems() {
 static void RebuildChromeState() {
     auto* at = ActiveTab();
     g_chrome.fullscreen = g_fullscreen;
+    g_chrome.windowZoomed = g_hwnd ? (IsZoomed(g_hwnd) != FALSE) : false;
     g_chrome.activeLoading = at && at->loading;
     g_chrome.activePrivate = at && at->isPrivate;
     g_chrome.activeInternal = at && at->isInternal;
@@ -2857,6 +2859,30 @@ static void AttachHandlers(Tab* t) {
                     suggestedName = fs::path(chosen).filename().wstring();
                 }
 
+                // #672: optionally open PDF downloads in a tab instead of saving.
+                if (g_prefs.pdfOpenInTab &&
+                    (search::StartsWithIgnoreCaseAscii(uri, L"http://") || search::StartsWithIgnoreCaseAscii(uri, L"https://")) &&
+                    (IsPdfUrl(uri) ||
+                     (suggestedName.size() >= 4 && search::EqualsIgnoreCaseAscii(std::wstring_view(suggestedName).substr(suggestedName.size() - 4), L".pdf")))) {
+                    args->put_Cancel(TRUE);
+                    CreateTab(isPriv, uri);
+                    return S_OK;
+                }
+
+                // #829: warn before downloading the same file twice. The segmented
+                // manager uniquifies names, so an existing file means a second copy
+                // is about to be made; ask-mode already prompts via its save dialog.
+                if (!g_prefs.downloadsAsk && !suggestedName.empty()) {
+                    std::error_code ec;
+                    if (fs::exists(destDir / suggestedName, ec)) {
+                        std::wstring prompt = L"'" + suggestedName + L"' is already in your downloads folder.\n\nDownload it again?";
+                        if (MessageBoxW(g_hwnd, prompt.c_str(), L"Search", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON1) != IDYES) {
+                            args->put_Cancel(TRUE);
+                            return S_OK;
+                        }
+                    }
+                }
+
                 // Hand off eligible HTTP/HTTPS GET downloads to segmented WinHTTP DownloadManager
                 if (g_downloadManager && search::DownloadManager::canHandleUrl(uri, L"GET")) {
                     std::wstring referer = tab && !tab->isInternal ? tab->url : L"";
@@ -4165,6 +4191,25 @@ static void StopPipeServer() {
 }
 
 // ------------------------------------------------------------------ Window procedure
+static void ToggleZoom(HWND hwnd) {
+    ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+    SyncChromeAndLayout();
+}
+
+// Frameless drag zones: dead space in the top strip (tabs-across-top mode) or
+// in the caption strip above the stage (sidebar mode). Points over any
+// rendered control are never caption — hitTest decides.
+static bool IsCaptionDragPoint(float dipX, float dipY) {
+    if (g_fullscreen || !g_hwnd || IsZoomed(g_hwnd)) return false;
+    const auto& lay = g_renderer.lastLayout();
+    if (lay.showSide) {
+        if (dipY >= search_ui::kCaptionStripHeight || dipX <= lay.sideRect.right) return false;
+    } else if (dipY >= lay.topStripRect.bottom) {
+        return false;
+    }
+    return g_renderer.hitTest(dipX, dipY).kind == search_chrome::HitKind::None;
+}
+
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_CREATE: {
@@ -4197,8 +4242,41 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         auto* m = (MINMAXINFO*)lp;
         m->ptMinTrackSize.x = Px(520);
         m->ptMinTrackSize.y = Px(360);
+        // Frameless maximize must stop at the work area, not cover the taskbar.
+        if (!g_fullscreen && IsZoomed(hwnd)) {
+            MONITORINFO mi{sizeof(mi)};
+            if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
+                m->ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
+                m->ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top;
+                m->ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
+                m->ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top;
+            }
+        }
         return 0;
     }
+    case WM_NCHITTEST: {
+        if (g_fullscreen || IsZoomed(hwnd)) return HTCLIENT;
+        POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        if (!ScreenToClient(hwnd, &pt)) return HTCLIENT;
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        const int B = 8; // resize border, physical px
+        const bool l = pt.x < B, r = pt.x >= rc.right - B;
+        const bool t = pt.y < B, b = pt.y >= rc.bottom - B;
+        if (t && l) return HTTOPLEFT;
+        if (t && r) return HTTOPRIGHT;
+        if (b && l) return HTBOTTOMLEFT;
+        if (b && r) return HTBOTTOMRIGHT;
+        if (l) return HTLEFT;
+        if (r) return HTRIGHT;
+        if (t) return HTTOP;
+        if (b) return HTBOTTOM;
+        if (IsCaptionDragPoint(ToDip(pt.x), ToDip(pt.y))) return HTCAPTION;
+        return HTCLIENT;
+    }
+    case WM_NCLBUTTONDBLCLK:
+        ToggleZoom(hwnd);
+        return 0;
     case WM_DPICHANGED: {
         g_dpi = HIWORD(wp);
         g_renderer.setDpi((float)g_dpi);
@@ -4325,7 +4403,14 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         float x = ToDip(pt.x), y = ToDip(pt.y);
         const auto& ts = g_renderer.lastLayout().tabScrollRect;
         if (x >= ts.left && x <= ts.right && y >= ts.top && y <= ts.bottom) {
-            g_chrome.scrollY = std::clamp(g_chrome.scrollY - delta / 2, 0, g_chrome.maxScrollY);
+            // Smooth wheel: move the target; the renderer eases scrollY toward
+            // it per frame (see tickAnimation). Base on scrollY when the wheel
+            // has been idle so programmatic scrolls are never fought.
+            const uint64_t nowMs = GetTickCount64();
+            const float base = (nowMs - g_chrome.scrollWheelTickMs > 600) ? (float)g_chrome.scrollY : g_chrome.scrollTargetY;
+            g_chrome.scrollTargetY = std::clamp(base - delta / 2.0f, 0.0f, (float)g_chrome.maxScrollY);
+            g_chrome.scrollWheelTickMs = nowMs;
+            KickAnimation();
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
@@ -4343,6 +4428,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (hit.kind == HK::Back) HandleCommand(CMD_BACK);
         else if (hit.kind == HK::Fwd) HandleCommand(CMD_FWD);
         else if (hit.kind == HK::Reload) HandleCommand(CMD_RELOAD);
+        else if (hit.kind == HK::CaptionMin) ShowWindow(hwnd, SW_MINIMIZE);
+        else if (hit.kind == HK::CaptionMax) ToggleZoom(hwnd);
+        else if (hit.kind == HK::CaptionClose) PostMessageW(hwnd, WM_CLOSE, 0, 0);
         else if (hit.kind == HK::Fold) HandleCommand(CMD_TOGGLE_SIDEBAR_FOLD);
         else if (hit.kind == HK::Menu) {
             POINT pt{Px(hit.rc.right), Px(hit.rc.bottom + 2)}; ClientToScreen(hwnd, &pt);
@@ -4657,6 +4745,8 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int) {
                 g_bench = true; g_blankBench = true; g_benchOutPrefix = search::WideToUtf8(argv[++i]);
             } else if (wcscmp(argv[i], L"--capture-shell") == 0) {
                 g_captureShell = true;
+            } else if (wcscmp(argv[i], L"--top-layout") == 0) {
+                g_benchTopLayout = true;
             } else if (wcscmp(argv[i], L"--tabs") == 0 && i + 1 < argc) {
                 g_blankCount = (unsigned)std::clamp(wcstoul(argv[++i], nullptr, 10), 1UL, 400UL);
             } else if (wcscmp(argv[i], L"--hold-ms") == 0 && i + 1 < argc) {
@@ -4708,6 +4798,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int) {
     } else {
         g_spaces.ensureDefault();
         g_profiles.ensureDefault();
+        if (g_benchTopLayout) g_prefs.sidebar = false;
     }
 
     WNDCLASSW wc{};
@@ -4722,15 +4813,28 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int) {
     bool wMax = false;
     ApplyWindowPlacementFromPrefs(wx, wy, ww, wh, wMax);
 
+    // Frameless (Comet-style): no OS caption bar; the tab strip carries our
+    // own caption buttons and drag zones (see WM_NCHITTEST). WS_THICKFRAME
+    // keeps system resize; the 1px DWM frame extension keeps the shadow.
     g_hwnd = CreateWindowExW(
         g_bench ? WS_EX_NOACTIVATE : 0, wc.lpszClassName,
         g_bench ? L"Search automated benchmark" : L"Search",
-        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | (g_bench ? WS_DISABLED : 0),
+        WS_POPUP | WS_THICKFRAME | WS_CLIPCHILDREN | (g_bench ? WS_DISABLED : 0),
         wx, wy, ww, wh, nullptr, nullptr, hinst, nullptr);
     if (!g_hwnd) {
         if (g_instanceMutex) CloseHandle(g_instanceMutex);
         CoUninitialize();
         return 7;
+    }
+    {
+        MARGINS frame{1, 1, 1, 1};
+        DwmExtendFrameIntoClientArea(g_hwnd, &frame);
+        int cornerPref = 2; // DWMWCP_ROUND (Windows 11; ignored on Windows 10)
+        DwmSetWindowAttribute(g_hwnd, 33, &cornerPref, sizeof(cornerPref));
+        COLORREF noBorder = 0xFFFFFFFE; // DWM_BORDER_COLOR_NONE
+        DwmSetWindowAttribute(g_hwnd, 34, &noBorder, sizeof(noBorder));
+        SetWindowPos(g_hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
 
     if (!g_bench) StartPipeServer();
