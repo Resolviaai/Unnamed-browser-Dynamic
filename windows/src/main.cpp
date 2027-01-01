@@ -1055,10 +1055,10 @@ static wchar_t MenuGlyph(int id) {
     case CMD_PAGE_OPEN_LINK_NEW: case CMD_PAGE_OPEN_IMAGE_NEW: return 0xE8A7;
     case CMD_PAGE_OPEN_LINK_PRIVATE: return 0xE72E;
     case CMD_PAGE_COPY_IMAGE: return 0xE8B9;
-    case CMD_PAGE_COPY_IMAGE_URL: return 0xEA37;
+    case CMD_PAGE_COPY_IMAGE_URL: return 0xE8C8;
     case CMD_PAGE_SAVE_IMAGE: return 0xE896;
-    case CMD_PAGE_PASTE_GO: return 0xE70D;
-    case CMD_PAGE_INSPECT: return 0xED62;
+    case CMD_PAGE_PASTE_GO: return 0xE77B;
+    case CMD_PAGE_INSPECT: return 0xE756;
     case CMD_PAGE_FULLSCREEN: return 0xE740;
     default: return 0;
     }
@@ -3313,6 +3313,61 @@ static bool DispatchShortcut(UINT vk, bool ctrl, bool shift, bool alt, bool from
 }
 
 // ------------------------------------------------------------------ WebView2 handlers
+// SAPPION-styled page context menu (replaces WebView2's stock menu): built
+// from the ContextMenuRequested target and drawn by our D2D overlay popup
+// with MDL2 glyphs, theme colors and rounded hover pills.
+struct PageMenuContext {
+    std::wstring linkUri, linkText, sourceUri, selection;
+    bool hasLink = false, hasSource = false, hasSelection = false;
+    bool isImage = false, isEditable = false;
+    void clear() { *this = {}; }
+};
+static PageMenuContext g_pageMenuCtx;
+
+static void ShowPageContextMenu(Tab* t, POINT screenPt) {
+    if (!t || !t->webview) return;
+    std::vector<search_chrome::PopupMenuItem> items;
+    BOOL canBack = FALSE, canFwd = FALSE;
+    t->webview->get_CanGoBack(&canBack);
+    t->webview->get_CanGoForward(&canFwd);
+    items.push_back({CMD_PAGE_BACK, L"Back", L"Alt+Left", false, canBack != FALSE});
+    items.push_back({CMD_PAGE_FWD, L"Forward", L"Alt+Right", false, canFwd != FALSE});
+    items.push_back({CMD_PAGE_RELOAD, L"Reload", L"Ctrl+R"});
+
+    const auto& ctx = g_pageMenuCtx;
+    if (ctx.hasLink) {
+        items.push_back({0, L"", L"", false, true, true});
+        items.push_back({CMD_PAGE_OPEN_LINK_NEW, L"Open link in new tab"});
+        items.push_back({CMD_PAGE_OPEN_LINK_PRIVATE, L"Open link in private tab"});
+        items.push_back({CMD_PAGE_COPY_LINK, L"Copy link address"});
+        if (!ctx.linkText.empty()) items.push_back({CMD_PAGE_COPY_LINK_TEXT, L"Copy link text"});
+    }
+    if (ctx.hasSource && ctx.isImage) {
+        items.push_back({0, L"", L"", false, true, true});
+        items.push_back({CMD_PAGE_OPEN_IMAGE_NEW, L"Open image in new tab"});
+        items.push_back({CMD_PAGE_COPY_IMAGE_URL, L"Copy image address"});
+        if (g_downloadManager && search::DownloadManager::canHandleUrl(ctx.sourceUri, L"GET"))
+            items.push_back({CMD_PAGE_SAVE_IMAGE, L"Save image"});
+    }
+    if (ctx.hasSelection) {
+        items.push_back({0, L"", L"", false, true, true});
+        items.push_back({CMD_PAGE_COPY_SELECTION, L"Copy", L"Ctrl+C"});
+        std::wstring snip = ctx.selection;
+        if (snip.size() > 24) snip = snip.substr(0, 24) + L"\u2026";
+        items.push_back({CMD_PAGE_SEARCH_SELECTION, L"Search for \u201C" + snip + L"\u201D"});
+    }
+    items.push_back({0, L"", L"", false, true, true});
+    if (!t->isInternal) {
+        if (!t->url.empty() && g_downloadManager && search::DownloadManager::canHandleUrl(t->url, L"GET"))
+            items.push_back({CMD_PAGE_SAVE, L"Save page"});
+        items.push_back({CMD_PAGE_PRINT, L"Print", L"Ctrl+P"});
+        if (ctx.isEditable) items.push_back({CMD_PAGE_PASTE_GO, L"Paste and go"});
+        if (g_prefs.devToolsEnabled) items.push_back({CMD_PAGE_INSPECT, L"Inspect", L"F12"});
+    }
+    items.push_back({CMD_PAGE_FULLSCREEN, L"Fullscreen", L"F11"});
+    overlay::ShowPopupMenuAt(screenPt, false, std::move(items), t->id);
+}
+
 // Fetch the page's real favicon (PNG) from WebView2 and hand the bytes to
 // the renderer cache. Private tabs cache by tab id only, never by origin.
 static void FetchTabFavicon(Tab* tab) {
@@ -3599,6 +3654,49 @@ static void AttachHandlers(Tab* t) {
             }
             return S_OK;
         }).Get(), &token);
+
+    // Replace the stock WebView2 context menu with the SAPPION popup.
+    {
+        ComPtr<ICoreWebView2_11> w11;
+        if (SUCCEEDED(wv->QueryInterface(IID_PPV_ARGS(&w11)))) {
+            w11->add_ContextMenuRequested(Callback<ICoreWebView2ContextMenuRequestedEventHandler>(
+                [id](ICoreWebView2*, ICoreWebView2ContextMenuRequestedEventArgs* args) -> HRESULT {
+                    auto* tab = FindTab(id);
+                    if (!tab) return S_OK;
+                    args->put_Handled(TRUE); // never show the default menu
+                    if (g_bench || g_closing) return S_OK;
+                    ComPtr<ICoreWebView2ContextMenuTarget> target;
+                    POINT loc{};
+                    if (FAILED(args->get_ContextMenuTarget(&target)) || !target ||
+                        FAILED(args->get_Location(&loc))) return S_OK;
+                    g_pageMenuCtx.clear();
+                    COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND kind = COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_PAGE;
+                    BOOL b = FALSE;
+                    PWSTR s = nullptr;
+                    if (SUCCEEDED(target->get_Kind(&kind)))
+                        g_pageMenuCtx.isImage = (kind == COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_IMAGE);
+                    if (SUCCEEDED(target->get_IsEditable(&b))) g_pageMenuCtx.isEditable = (b != FALSE);
+                    if (SUCCEEDED(target->get_HasLinkUri(&b)) && b && SUCCEEDED(target->get_LinkUri(&s)) && s) {
+                        g_pageMenuCtx.hasLink = true; g_pageMenuCtx.linkUri = s; CoTaskMemFree(s); s = nullptr;
+                    }
+                    if (SUCCEEDED(target->get_HasLinkText(&b)) && b && SUCCEEDED(target->get_LinkText(&s)) && s) {
+                        g_pageMenuCtx.linkText = s; CoTaskMemFree(s); s = nullptr;
+                    }
+                    if (SUCCEEDED(target->get_HasSourceUri(&b)) && b && SUCCEEDED(target->get_SourceUri(&s)) && s) {
+                        g_pageMenuCtx.hasSource = true; g_pageMenuCtx.sourceUri = s; CoTaskMemFree(s); s = nullptr;
+                    }
+                    if (SUCCEEDED(target->get_HasSelection(&b)) && b && SUCCEEDED(target->get_SelectionText(&s)) && s) {
+                        g_pageMenuCtx.hasSelection = true; g_pageMenuCtx.selection = s; CoTaskMemFree(s); s = nullptr;
+                    }
+                    // Location is relative to the WebView2 bounds, i.e. the
+                    // tab's pageContainer client area.
+                    POINT sp = loc;
+                    ClientToScreen(tab->pageContainer ? tab->pageContainer : g_hwnd, &sp);
+                    ShowPageContextMenu(tab, sp);
+                    return S_OK;
+                }).Get(), &token);
+        }
+    }
 
     // Real site favicon: refresh the cached bitmap whenever WebView2 reports a new one.
     {
@@ -4783,6 +4881,80 @@ static void OnPopupCommand(int cmdId, int ctxTabId, const std::wstring& ctxGroup
         }
         g_tabGroups.remove(ctxGroupId);
         ScheduleSessionSave(); SyncChromeAndLayout();
+        break;
+    case CMD_PAGE_BACK:
+        if (Tab* t = FindTab(ctxTabId)) { if (t->webview) t->webview->GoBack(); }
+        break;
+    case CMD_PAGE_FWD:
+        if (Tab* t = FindTab(ctxTabId)) { if (t->webview) t->webview->GoForward(); }
+        break;
+    case CMD_PAGE_RELOAD:
+        if (Tab* t = FindTab(ctxTabId)) { if (t->webview) t->webview->Reload(); }
+        break;
+    case CMD_PAGE_SAVE:
+        if (Tab* t = FindTab(ctxTabId); t && g_downloadManager && !t->url.empty() &&
+            search::DownloadManager::canHandleUrl(t->url, L"GET")) {
+            fs::path destDir = g_prefs.downloadsDir.empty() ? DefaultDownloadsDir() : fs::path(g_prefs.downloadsDir);
+            TrackRecent(g_downloadManager->enqueue(t->url, destDir, L"", L"", L"", t->url, t->isPrivate), t->isPrivate);
+            SetToast(L"Saving page to Downloads\u2026");
+        }
+        break;
+    case CMD_PAGE_PRINT:
+        if (Tab* t = FindTab(ctxTabId); t && t->webview) {
+            ComPtr<ICoreWebView2_16> w16;
+            if (SUCCEEDED(t->webview.As(&w16))) w16->ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER);
+            else t->webview->ExecuteScript(L"window.print()", nullptr);
+        }
+        break;
+    case CMD_PAGE_SEARCH_SELECTION: {
+        std::wstring q = g_pageMenuCtx.selection.substr(0, 2048);
+        while (!q.empty() && iswspace(q.front())) q.erase(q.begin());
+        while (!q.empty() && iswspace(q.back())) q.pop_back();
+        if (!q.empty())
+            CreateTab(false, search::ApplySearchTemplate(search::EngineTemplate(g_prefs.searchEngine, g_prefs.searchCustom), q));
+        break;
+    }
+    case CMD_PAGE_COPY_LINK:
+        CopyTextToClipboard(g_pageMenuCtx.linkUri);
+        SetToast(L"Link copied");
+        break;
+    case CMD_PAGE_COPY_LINK_TEXT:
+        CopyTextToClipboard(g_pageMenuCtx.linkText);
+        break;
+    case CMD_PAGE_OPEN_LINK_NEW:
+        if (!g_pageMenuCtx.linkUri.empty()) CreateTab(false, g_pageMenuCtx.linkUri);
+        break;
+    case CMD_PAGE_OPEN_LINK_PRIVATE:
+        if (!g_pageMenuCtx.linkUri.empty()) CreateTab(true, g_pageMenuCtx.linkUri);
+        break;
+    case CMD_PAGE_OPEN_IMAGE_NEW:
+        if (!g_pageMenuCtx.sourceUri.empty()) CreateTab(false, g_pageMenuCtx.sourceUri);
+        break;
+    case CMD_PAGE_COPY_IMAGE_URL:
+        CopyTextToClipboard(g_pageMenuCtx.sourceUri);
+        SetToast(L"Image address copied");
+        break;
+    case CMD_PAGE_SAVE_IMAGE:
+        if (g_downloadManager && !g_pageMenuCtx.sourceUri.empty() &&
+            search::DownloadManager::canHandleUrl(g_pageMenuCtx.sourceUri, L"GET")) {
+            fs::path destDir = g_prefs.downloadsDir.empty() ? DefaultDownloadsDir() : fs::path(g_prefs.downloadsDir);
+            if (Tab* t = FindTab(ctxTabId))
+                TrackRecent(g_downloadManager->enqueue(g_pageMenuCtx.sourceUri, destDir, L"", L"", L"", t->url, t->isPrivate), t->isPrivate);
+            else g_downloadManager->enqueue(g_pageMenuCtx.sourceUri, destDir, L"", L"", L"", L"", false);
+            SetToast(L"Saving image to Downloads\u2026");
+        }
+        break;
+    case CMD_PAGE_COPY_SELECTION:
+        if (!g_pageMenuCtx.selection.empty()) CopyTextToClipboard(g_pageMenuCtx.selection);
+        break;
+    case CMD_PAGE_PASTE_GO:
+        HandleCommand(CMD_PASTE_GO);
+        break;
+    case CMD_PAGE_INSPECT:
+        HandleCommand(CMD_DEVTOOLS);
+        break;
+    case CMD_PAGE_FULLSCREEN:
+        HandleCommand(CMD_FULLSCREEN);
         break;
     default:
         HandleCommand((UINT)cmdId);
