@@ -9,6 +9,7 @@
 #include "design_tokens.h"
 #include "search_prefs.h"
 #include "search_data.h"
+#include "home_image.h"
 #include "search_permissions.h"
 #include <d2d1.h>
 #include <dwrite.h>
@@ -234,6 +235,7 @@ struct ChromeState {
     // Output filled during render() so host may inspect or mirror tooltip.
     std::wstring hoveredTooltip;
     bool hasBookmarkOverflow = false;
+    size_t visibleBookmarks = 0;
 };
 
 struct LayoutMetrics {
@@ -291,7 +293,15 @@ public:
         if (target_ && dpi > 0.0f) target_->SetDpi(dpi, dpi);
     }
 
+    void setBackgroundPath(std::filesystem::path file) {
+        backgroundPath_ = std::move(file);
+        background_.Reset();
+        backgroundFailed_ = false;
+    }
+
     void discardTarget() {
+        background_.Reset();
+        backgroundFailed_ = false;
         gradBrush_.Reset();
         gradCacheValid_ = false;
         brush_.Reset();
@@ -323,13 +333,24 @@ public:
         return L'\u2022';
     }
 
+    void clearFavicons() {
+        faviconOrigins_.clear();
+        faviconTabs_.clear();
+        pendingOriginFavicons_.clear();
+        pendingTabFavicons_.clear();
+    }
+    void rememberOrigin(const std::wstring& origin, const ComPtr<ID2D1Bitmap>& bitmap) {
+        if (faviconOrigins_.size() >= 256 && !faviconOrigins_.contains(origin))
+            faviconOrigins_.erase(faviconOrigins_.begin());
+        faviconOrigins_[origin]=bitmap;
+    }
     bool setTabFavicon(int tabId, const std::vector<uint8_t>& bytes, const std::wstring& origin, bool cacheOrigin) {
         if (tabId < 0 || bytes.empty() || bytes.size() > 1024 * 1024) return false;
         if (!target_) { pendingTabFavicons_[tabId] = bytes; return true; }
         auto bmp = decodeFavicon(bytes);
         if (!bmp) return false;
         faviconTabs_[tabId] = bmp;
-        if (cacheOrigin && !origin.empty()) faviconOrigins_[origin] = bmp;
+        if (cacheOrigin && !origin.empty()) rememberOrigin(origin,bmp);
         return true;
     }
     bool setOriginFavicon(const std::wstring& origin, const std::vector<uint8_t>& bytes) {
@@ -337,7 +358,7 @@ public:
         if (!target_) { pendingOriginFavicons_[origin] = bytes; return true; }
         auto bmp = decodeFavicon(bytes);
         if (!bmp) return false;
-        faviconOrigins_[origin] = bmp;
+        rememberOrigin(origin,bmp);
         return true;
     }
     bool hasTabFavicon(int tabId) const { return faviconTabs_.count(tabId) || pendingTabFavicons_.count(tabId); }
@@ -396,7 +417,7 @@ public:
         }
         pendingTabFavicons_.clear();
         for (auto& [origin, bytes] : pendingOriginFavicons_) {
-            if (auto bmp = decodeFavicon(bytes)) faviconOrigins_[origin] = bmp;
+            if (auto bmp = decodeFavicon(bytes)) rememberOrigin(origin,bmp);
         }
         pendingOriginFavicons_.clear();
         return true;
@@ -783,11 +804,13 @@ public:
         tickAnimation(GetTickCount64(), prefs, st);
 
         layout_ = computeLayout(sz.width, sz.height, prefs, st);
+        if (!st.activeIsBlank || st.activePrivate || prefs.homeTheme != L"image") background_.Reset();
         pruneFavicons(st);
         hits_.clear();
         pendingTooltip_.clear();
         st.hoveredTooltip.clear();
         st.hasBookmarkOverflow = false;
+        st.visibleBookmarks = 0;
 
         target_->BeginDraw();
         target_->Clear(th.frame.d2d());
@@ -880,6 +903,9 @@ private:
     ComPtr<ID2D1Factory> d2dFactory_;
     ComPtr<IDWriteFactory> dwriteFactory_;
     ComPtr<ID2D1HwndRenderTarget> target_;
+    std::filesystem::path backgroundPath_;
+    ComPtr<ID2D1BitmapBrush> background_;
+    bool backgroundFailed_ = false;
     ComPtr<IWICImagingFactory> wicFactory_;
     std::map<int, ComPtr<ID2D1Bitmap>> faviconTabs_;
     std::map<std::wstring, ComPtr<ID2D1Bitmap>> faviconOrigins_;
@@ -2103,6 +2129,7 @@ private:
                 break;
             }
             D2D1_RECT_F rc = D2D1::RectF(x, cy - ih * 0.5f, x + w, cy + ih * 0.5f);
+            ++st.visibleBookmarks;
             hits_.push_back({HitKind::BookmarksBarItem, rc, (int)i, bm.url});
             float ha = hoverAlpha(HitKind::BookmarksBarItem, (int)i);
             if (ha > 0.01f) fillRound(rc, 6.0f, th.hover, ha);
@@ -2159,11 +2186,40 @@ private:
                   1.0f, barCol, 0.72f * loadBarAlpha_);
     }
 
+    bool drawBackground(D2D1_RECT_F r, float rad) {
+        if (backgroundFailed_ || backgroundPath_.empty() || r.right<=r.left || r.bottom<=r.top) return false;
+        if (!background_) {
+            backgroundFailed_ = true;
+            if (!wicFactory_ && FAILED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,
+                                                       IID_PPV_ARGS(&wicFactory_)))) return false;
+            auto src=search::home_image::load(wicFactory_.Get(),backgroundPath_,2048);
+            ComPtr<IWICFormatConverter> converter;
+            ComPtr<ID2D1Bitmap> bitmap;
+            if (!src || FAILED(wicFactory_->CreateFormatConverter(&converter)) ||
+                FAILED(converter->Initialize(src.Get(),GUID_WICPixelFormat32bppPBGRA,WICBitmapDitherTypeNone,
+                                             nullptr,0,WICBitmapPaletteTypeCustom)) ||
+                FAILED(target_->CreateBitmapFromWicBitmap(converter.Get(),nullptr,&bitmap)) ||
+                FAILED(target_->CreateBitmapBrush(bitmap.Get(),&background_))) return false;
+            backgroundFailed_ = false;
+        }
+        ComPtr<ID2D1Bitmap> bitmap;
+        background_->GetBitmap(&bitmap);
+        const auto sz=bitmap->GetSize();
+        const float scale=(std::max)((r.right-r.left)/sz.width,(r.bottom-r.top)/sz.height);
+        background_->SetTransform(D2D1::Matrix3x2F::Scale(scale,scale) *
+            D2D1::Matrix3x2F::Translation((r.left+r.right-scale*sz.width)*.5f,(r.top+r.bottom-scale*sz.height)*.5f));
+        target_->FillRoundedRectangle(D2D1::RoundedRect(r,rad,rad),background_.Get());
+        fillRound(r,rad,search_ui::rgba(0,0,0,1),.50f);
+        return true;
+    }
+
     void drawBlankStage(const search_ui::Theme& th, const search::Preferences& prefs, ChromeState& st,
                         D2D1_RECT_F r, float rad) {
         const std::wstring& theme = prefs.homeTheme;
         bool lightOnTheme = th.dark;
-        if (theme == L"off") {
+        if (theme == L"image" && !st.activePrivate && drawBackground(r,rad)) {
+            lightOnTheme = true;
+        } else if (theme == L"off" || theme == L"image") {
             fillRound(r, rad, th.ground);
         } else {
             D2D1_COLOR_F c0 = th.ground.d2d(), c1 = th.frame.d2d();

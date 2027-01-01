@@ -101,6 +101,7 @@ enum {
     kTimerSessionSave = 4,
     kTimerHover = 7,
     kTimerVoice = 8,
+    kTimerLowerMemory = 9,
     kTimerPickerPoll = 5,
     kTimerLifecycleSweep = 6,
     kTimerAnim = 0x5E4C,
@@ -115,6 +116,7 @@ enum {
     WM_APP_CLEAR_PASSWORDS = WM_APP + 6,
     WM_APP_VOICE = WM_APP + 7,
     WM_APP_FAVICON = WM_APP + 8,
+    WM_APP_BACKGROUND = WM_APP + 9,
 };
 
 
@@ -296,6 +298,7 @@ struct Tab {
     bool isInternal = false;
     bool asleep = false;
     bool memoryLow = false;
+    bool lowTargetTried = false;
     bool suspendPending = false;
     bool cancelSuspend = false;
     uint64_t retrySuspendAt = 0;
@@ -400,6 +403,7 @@ static bool g_settingEditorText = false;
 static D2D1_RECT_F g_suggestionAnchor{};
 static bool g_suppressAddrKillFocus = false;
 static bool g_lifecycleSweepArmed = false;
+static bool g_lowMemoryArmed = false;
 
 static ComPtr<ICoreWebView2Environment> g_env;
 static bool g_envReady = false;
@@ -1605,16 +1609,16 @@ static std::wstring InternalAddress(const Tab& t) {
 // /favicon.ico on a detached thread, then handed to the renderer bitmap
 // cache on the UI thread. Failures are not retried (no request storms).
 struct FaviconFetchResult {
-    std::wstring origin;
+    std::wstring profile, origin;
     std::vector<uint8_t> bytes;
 };
 static std::set<std::wstring> g_faviconRequested; // UI thread only
+static unsigned g_faviconInFlight = 0;
 
 static std::vector<uint8_t> FetchOriginFavicon(const std::wstring& origin) {
     std::vector<uint8_t> out;
     const bool https = search::StartsWithIgnoreCaseAscii(origin, L"https://");
-    std::wstring_view rest = origin.substr(origin.find(L"://") + 3);
-    std::wstring hostport(rest);
+    std::wstring hostport = origin.substr(origin.find(L"://") + 3);
     const auto colon = hostport.rfind(L':');
     INTERNET_PORT port = https ? INTERNET_DEFAULT_HTTPS_PORT : INTERNET_DEFAULT_HTTP_PORT;
     if (colon != std::wstring::npos) {
@@ -1639,6 +1643,7 @@ static std::vector<uint8_t> FetchOriginFavicon(const std::wstring& origin) {
             for (;;) {
                 DWORD avail = 0;
                 if (!WinHttpQueryDataAvailable(req, &avail) || avail == 0) break;
+                if (avail > 512*1024 - out.size()) { out.clear(); break; }
                 std::vector<uint8_t> chunk(avail);
                 DWORD read = 0;
                 if (!WinHttpReadData(req, chunk.data(), avail, &read) || read == 0) break;
@@ -1655,16 +1660,23 @@ static std::vector<uint8_t> FetchOriginFavicon(const std::wstring& origin) {
 }
 
 static void RequestBookmarkFavicons() {
-    if (g_bench || !g_prefs.bookmarksBar || !g_hwnd || g_closing) return;
-    for (const auto& bm : g_bookmarks.items) {
-        const auto origin = search::perm_detail::NormalizeOrigin(bm.url);
-        if (origin.empty() || g_faviconRequested.contains(origin) || g_renderer.hasOriginFavicon(origin)) continue;
-        g_faviconRequested.insert(origin);
-        std::thread([origin]() {
-            auto* result = new FaviconFetchResult{origin, FetchOriginFavicon(origin)};
-            if (g_hwnd && !g_closing) PostMessageW(g_hwnd, WM_APP_FAVICON, 0, (LPARAM)result);
-            else delete result;
-        }).detach();
+    if (g_bench || !g_prefs.bookmarksBar || !g_hwnd || g_closing || g_chrome.activePrivate) return;
+    // Imported lists may contain thousands of URLs. Only fetch the items
+    // actually painted, with a small fixed upper bound on concurrent work.
+    const size_t count=(std::min)(g_chrome.visibleBookmarks,g_chrome.barBookmarks.size());
+    for (size_t i=0; i<count && g_faviconInFlight<3; ++i) {
+        const auto origin=search::perm_detail::NormalizeOrigin(g_chrome.barBookmarks[i].url);
+        if (origin.empty() || g_renderer.hasOriginFavicon(origin) || !g_faviconRequested.insert(origin).second) continue;
+        ++g_faviconInFlight;
+        try {
+            std::thread([origin,hwnd=g_hwnd,profile=g_profiles.activeProfileId]() {
+                auto result = std::make_unique<FaviconFetchResult>(FaviconFetchResult{profile,origin,FetchOriginFavicon(origin)});
+                if (PostMessageW(hwnd,WM_APP_FAVICON,0,reinterpret_cast<LPARAM>(result.get()))) result.release();
+            }).detach();
+        } catch (const std::system_error&) {
+            --g_faviconInFlight;
+            break;
+        }
     }
 }
 
@@ -1808,9 +1820,13 @@ static void RebuildChromeState() {
         g_chrome.permPrompt.permissionLabel = search::PermissionKindLabel(g_pendingPerm->kind);
     }
 
-    if (g_prefs.bookmarksBar) g_chrome.barBookmarks = g_bookmarks.items;
-    else g_chrome.barBookmarks.clear();
-    RequestBookmarkFavicons();
+    if (g_prefs.bookmarksBar) {
+        // Minimum chip width is 56 DIPs. Keep one extra item to draw overflow.
+        RECT bounds{};
+        GetClientRect(g_hwnd,&bounds);
+        const auto count=(std::min)(g_bookmarks.items.size(),size_t(ToDip(bounds.right)/56.f)+1);
+        g_chrome.barBookmarks.assign(g_bookmarks.items.begin(),g_bookmarks.items.begin()+count);
+    } else g_chrome.barBookmarks.clear();
 
     Tab* sec = g_splitTabId >= 0 ? FindTab(g_splitTabId) : nullptr;
     g_chrome.splitActive = (sec != nullptr && sec != at);
@@ -2679,6 +2695,8 @@ static void HydrateInternalTab(Tab* t, const std::wstring& toastMsg) {
     const auto& route = t->internalRoute;
     const auto& page = t->internalPage;
     const bool settings = route == L"settings";
+    if (settings && page == L"themes")
+        d.obj["homeImage"] = search::Json::makeStr(search::home_image::preview(g_dataDir / L"new-tab.jpg"));
     if (route == L"bookmarks") d.obj["bookmarks"] = g_bookmarks.toJson();
     if (route == L"history") d.obj["history"] = g_history.toJson();
     if (route == L"downloads") d.obj["downloads"] = BuildUnifiedDownloadsJson();
@@ -2781,6 +2799,8 @@ static void SwitchToProfile(const std::wstring& profileId) {
     }
     g_tabs.clear();
     g_lifecycle.clear();
+    g_faviconRequested.clear();
+    g_renderer.clearFavicons();
     g_active = -1;
     g_splitTabId = -1;
 
@@ -3032,6 +3052,9 @@ static void HandleInternalMessage(Tab* t, ICoreWebView2WebMessageReceivedEventAr
         SaveProfiles();
         SyncChromeAndLayout();
         RefreshVisibleInternalTabs();
+    } else if (type == "chooseBackground" || type == "removeBackground") {
+        if (!g_bench && t == ActiveTab() && !t->isPrivate && t->internalRoute == L"settings" && t->internalPage == L"themes")
+            PostMessageW(g_hwnd,WM_APP_BACKGROUND,t->id,type == "removeBackground");
     } else if (type == "notificationSettings") {
         if (!g_bench && t == ActiveTab() && t->internalRoute == L"settings" && t->internalPage == L"notifications")
             ShellExecuteW(g_hwnd,L"open",L"ms-settings:notifications",nullptr,nullptr,SW_SHOWNORMAL);
@@ -4068,7 +4091,7 @@ static void EnsureTabWebView(Tab* t) {
         if (!tab) { if (controller) controller->Close(); return S_OK; }
         if (FAILED(hr) || !controller) { FailTab(tab, FAILED(hr) ? hr : E_FAIL); return S_OK; }
         ++tab->viewGeneration;
-        tab->suspendPending = tab->cancelSuspend = tab->memoryLow = tab->asleep = false;
+        tab->lowTargetTried = tab->suspendPending = tab->cancelSuspend = tab->memoryLow = tab->asleep = false;
         tab->webDownloads = 0;
         tab->retrySuspendAt = 0;
         tab->findEventsHooked = false;
@@ -4202,6 +4225,18 @@ static void UpdateLifecycleSweepTimer() {
     const bool need = g_prefs.tabsSleep && std::any_of(g_tabs.begin(), g_tabs.end(), [](const auto& t) {
         return !t->asleep && !t->suspendPending && CanSleepTab(t.get());
     });
+    // Lower the target soon after hiding a tab. Keep the expensive renderer
+    // process sample on its own minute timer. Never restart on each repaint.
+    const bool early = need && std::any_of(g_tabs.begin(), g_tabs.end(), [](const auto& t) {
+        return !t->lowTargetTried && !t->memoryLow && !t->asleep && !t->suspendPending && CanSleepTab(t.get());
+    });
+    if (early && !g_lowMemoryArmed) {
+        g_lowMemoryArmed = SetTimer(g_hwnd,kTimerLowerMemory,
+            static_cast<UINT>(search::LifecycleConfig{}.lowMemoryAfterMs),nullptr) != 0;
+    } else if (!early && g_lowMemoryArmed) {
+        KillTimer(g_hwnd,kTimerLowerMemory);
+        g_lowMemoryArmed = false;
+    }
     if (need && !g_lifecycleSweepArmed) {
         g_lifecycleSweepArmed = SetTimer(g_hwnd, kTimerLifecycleSweep, 60'000, nullptr) != 0;
     } else if (!need && g_lifecycleSweepArmed) {
@@ -4212,6 +4247,7 @@ static void UpdateLifecycleSweepTimer() {
 
 static void RestoreTabMemory(Tab* t) {
     t->retrySuspendAt = 0;
+    t->lowTargetTried = false;
     if (t->suspendPending) t->cancelSuspend = true;
     if (!t->webview || (!t->asleep && !t->memoryLow)) return;
     if (t->asleep) {
@@ -4277,6 +4313,8 @@ static void ApplyLifecyclePolicy() {
         } else if (!CanSleepTab(t) || t->asleep || t->suspendPending) {
             continue;
         } else if (a.kind == search::LifecycleActionKind::SetMemoryLow) {
+            // Unsupported runtimes fall back to the minute sweep, never a five-second retry loop.
+            t->lowTargetTried = true;
             ComPtr<ICoreWebView2_19> w19;
             if (SUCCEEDED(t->webview.As(&w19)) &&
                 SUCCEEDED(w19->put_MemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW))) {
@@ -5465,11 +5503,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_APP_FAVICON: {
         auto* result = reinterpret_cast<FaviconFetchResult*>(lp);
         if (result) {
-            if (!result->bytes.empty()) {
-                g_renderer.setOriginFavicon(result->origin, result->bytes);
-                MarkChromeDirty();
-            }
+            if (g_faviconInFlight) --g_faviconInFlight;
+            if (result->profile == g_profiles.activeProfileId && !result->bytes.empty())
+                g_renderer.setOriginFavicon(result->origin,result->bytes);
             delete result;
+            MarkChromeDirty();
         }
         return 0;
     }
@@ -5540,8 +5578,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_PAINT: {
         PAINTSTRUCT ps{};
         BeginPaint(hwnd, &ps);
-        if (g_chromeDirty) RebuildChromeState();
+        const bool rebuilt = g_chromeDirty;
+        const auto previousBookmarks = g_chrome.visibleBookmarks;
+        if (rebuilt) RebuildChromeState();
         g_renderer.render(g_theme, g_prefs, g_chrome);
+        if (rebuilt || previousBookmarks != g_chrome.visibleBookmarks) RequestBookmarkFavicons();
         if (!g_bench) {
             if (g_renderer.needsMoreFrames() && !g_framePacer.isActive()) KickAnimation();
             else if (!g_renderer.needsMoreFrames() && g_framePacer.isActive()) g_framePacer.stop();
@@ -5882,8 +5923,54 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         if (wp == kTimerSessionSave) { KillTimer(hwnd, kTimerSessionSave); SaveSessionNow(false); return 0; }
         if (wp == kTimerPickerPoll) { PollElementPickers(); return 0; }
+        if (wp == kTimerLowerMemory) {
+            KillTimer(hwnd,kTimerLowerMemory);
+            g_lowMemoryArmed = false;
+            ApplyLifecyclePolicy();
+            return 0;
+        }
         if (wp == kTimerLifecycleSweep) { RunLifecycleSweep(); return 0; }
         return 0;
+    case WM_APP_BACKGROUND: {
+        auto valid = [id=static_cast<int>(wp)]() {
+            auto t=ActiveTab();
+            return !g_bench && !g_closing && t && t->id==id && !t->isPrivate && TrustedInternalTab(t) &&
+                   t->internalRoute==L"settings" && t->internalPage==L"themes";
+        };
+        if (!valid()) return 0;
+        const auto file=g_dataDir / L"new-tab.jpg";
+        if (lp) {
+            std::error_code ec;
+            fs::remove(file,ec);
+            if (ec) { HydrateInternalTab(ActiveTab(),L"Could not remove the background"); return 0; }
+            if (g_prefs.homeTheme==L"image") g_prefs.homeTheme=L"off";
+        } else {
+            wchar_t path[32768]{};
+            OPENFILENAMEW ofn{};
+            ofn.lStructSize=sizeof(ofn);
+            ofn.hwndOwner=hwnd;
+            ofn.lpstrFilter=L"JPEG or PNG\0*.jpg;*.jpeg;*.png\0";
+            ofn.lpstrFile=path;
+            ofn.nMaxFile=static_cast<DWORD>(std::size(path));
+            ofn.Flags=OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_DONTADDTORECENT;
+            if (!GetOpenFileNameW(&ofn) || !valid()) return 0;
+            std::string jpg;
+            if (!search::home_image::encode(path,2048,jpg)) {
+                HydrateInternalTab(ActiveTab(),L"Choose a valid JPG or PNG up to 16 MB and 40 megapixels");
+                return 0;
+            }
+            if (!search::WriteFileAtomic(file,jpg)) {
+                HydrateInternalTab(ActiveTab(),L"Could not save the background");
+                return 0;
+            }
+            g_prefs.homeTheme=L"image";
+        }
+        g_renderer.setBackgroundPath(file);
+        SavePrefs();
+        SyncChromeAndLayout();
+        RefreshVisibleInternalTabs();
+        return 0;
+    }
     case WM_APP_CLEAR_PASSWORDS: {
         auto allowed = [id = (int)wp]() {
             auto* tab = ActiveTab();
@@ -5983,6 +6070,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         KillTimer(hwnd, kTimerToastClear);
         KillTimer(hwnd, kTimerSessionSave);
         KillTimer(hwnd, kTimerPickerPoll);
+        KillTimer(hwnd, kTimerLowerMemory);
         KillTimer(hwnd, kTimerLifecycleSweep);
 
         if (overlay::g_pop.d2d.hwnd) { DestroyWindow(overlay::g_pop.d2d.hwnd); }
@@ -6107,6 +6195,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int) {
         std::error_code ec; fs::create_directories(g_dataDir, ec);
         EnsureAsyncWriter();
         g_prefs.load(g_dataDir / L"prefs.json");
+        g_renderer.setBackgroundPath(g_dataDir / L"new-tab.jpg");
         g_profiles.load(g_dataDir / L"profiles.json");
         if (!g_prefs.activeProfileId.empty() && g_profiles.findById(g_prefs.activeProfileId))
             g_profiles.setActive(g_prefs.activeProfileId);

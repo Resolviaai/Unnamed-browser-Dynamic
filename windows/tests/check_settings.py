@@ -39,6 +39,13 @@ try {
   if(passwords.length!==1 || owners.get('passwords.save')!=='passwords') throw Error('password controls');
   STATE.page='themes';
   render();
+  if(!document.querySelector('[data-rpc="chooseBackground"]') || document.querySelector('[data-rpc="removeBackground"]')) throw Error('image picker');
+  STATE.homeImage='/9j/2Q==';
+  renderView();
+  document.querySelector('[data-val="image"]').click();
+  if(!document.querySelector('.preview').style.backgroundImage.includes('data:image/jpeg;base64,') ||
+     !document.querySelector('[data-rpc="removeBackground"]')) throw Error('image preview');
+  STATE.homeImage='';
   document.querySelector('[data-val="forest"]').click();
   if(STATE.prefs['home.theme']!=='forest') throw Error('forest');
   const start=document.querySelector('[data-key="home.start"]');

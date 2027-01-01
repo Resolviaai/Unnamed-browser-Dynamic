@@ -6,6 +6,7 @@
 #include "../src/search_data.h"
 #include "../src/search_scripts.h"
 #include "../src/login_store.h"
+#include "../src/home_image.h"
 
 #include <atomic>
 #include <cassert>
@@ -40,6 +41,33 @@ static fs::path MakeTempDir() {
 
 int main() {
     const fs::path tmp = MakeTempDir();
+    {
+        CHECK(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)));
+        const auto photo = tmp / "new-tab.jpg";
+        const auto logo = fs::path(__FILE__).parent_path().parent_path() / "resources" / "search-logo.png";
+        std::string jpg;
+        CHECK(search::home_image::encode(logo,128,jpg));
+        CHECK(jpg.size() > 3 && jpg.substr(0,2) == "\xff\xd8");
+        CHECK(search::WriteFileAtomic(photo,jpg));
+        CHECK(search::home_image::preview(photo).starts_with("/9j/"));
+        {
+            Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
+            CHECK(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory))));
+            auto scaled = search::home_image::load(factory.Get(),photo,96);
+            UINT w=0,h=0;
+            CHECK(scaled && SUCCEEDED(scaled->GetSize(&w,&h)) && w==96 && h==96);
+        }
+        CHECK(search::WriteFileAtomic(photo,"not an image"));
+        CHECK(!search::home_image::encode(photo,128,jpg));
+        CHECK(search::home_image::preview(photo).empty());
+        search::Preferences prefs;
+        CHECK(prefs.applyKey("home.theme",search::Json::makeStr("image")));
+        CHECK(prefs.save(tmp / "photo-prefs.json"));
+        search::Preferences loaded;
+        loaded.load(tmp / "photo-prefs.json");
+        CHECK(loaded.homeTheme == L"image");
+        CoUninitialize();
+    }
 
     // 1. UTF-8 strict conversion
     {

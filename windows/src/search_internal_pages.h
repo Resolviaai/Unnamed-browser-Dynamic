@@ -535,10 +535,21 @@ function renderSettingsPage(id) {
       const bg=([k,n,a,b])=> (k==='grid'?'radial-gradient(#8885 1px,transparent 1px) 0 0 / 18px 18px,':'')+
         `linear-gradient(${angle}deg,${a},${b})`;
       const links=p['home.links'] || [];
+      const photo=STATE.homeImage || '';
+      const backdrop=cur==='image' && photo
+        ? `linear-gradient(#0008,#0008),url(data:image/jpeg;base64,${photo}) center / cover`
+        : bg(palettes.find(a=>a[0]===cur)||palettes[0]);
       return `<div class="page-title">Themes</div><div class="page-sub">Personalize the background and shortcuts on new tabs.</div>
         <div class="card">
-          <div class="preview" style="background:${esc(bg(palettes.find(a=>a[0]===cur)||palettes[0]))};color:${previewInk(cur,start,end)}">${p['home.brand']===false?'':'<b>SAPPION</b>'}<span>${ICONS.search} Search or enter address</span></div>
+          <div class="preview" style="background:${esc(backdrop)};color:${previewInk(cur,start,end)}">${p['home.brand']===false?'':'<b>SAPPION</b>'}<span>${ICONS.search} Search or enter address</span></div>
           <div class="theme-swatches">${palettes.map(a=>`<button class="swatch ${a[0]===cur?'active':''}" aria-pressed="${a[0]===cur}" data-action="setPref" data-key="home.theme" data-val="${a[0]}"><i style="background:${esc(bg(a))}"></i>${a[1]}</button>`).join('')}</div>
+          <div class="row"><div class="row-info"><div class="row-title">Background image</div>
+            <div class="row-desc">A resized copy stays on this device. Private tabs use a plain background.</div></div>
+            <div class="row-ctrl">
+              ${photo && cur!=='image'?'<button class="btn" data-action="setPref" data-key="home.theme" data-val="image">Use image</button>':''}
+              <button class="btn" data-action="send" data-rpc="chooseBackground">${photo?'Replace':'Choose image'}</button>
+              ${photo?'<button class="btn btn-danger" data-action="send" data-rpc="removeBackground">Remove</button>':''}
+            </div></div>
           <div class="row"><div class="row-info"><div class="row-title">Custom colors</div><div class="row-desc">Choose a color at each end of the gradient.</div></div>
             <div class="color-pair">${[['start','Start',start],['end','End',end]].map(([key,name,c])=>`<button class="color-stop" data-action="pickColor" aria-controls="colorEditor" aria-expanded="false" data-key="home.${key}" data-color="${esc(c)}"><i style="background:${esc(c)}"></i>${name}</button>`).join('')}</div></div>
           <form class="color-editor" id="colorEditor" hidden>
@@ -1308,6 +1319,7 @@ window.chrome?.webview?.addEventListener('message', event => {
   if (!data || typeof data !== 'object') return;
   if (data.route && (data.route !== STATE.route || data.page !== STATE.page)) {
     STATE.profileName='';
+    STATE.homeImage='';
     STATE.helloAvailable=false;
     for (const key of ['history','bookmarks','downloads','archive','profiles','spaces','permissions','httpExceptions'])
       STATE[key] = [];
@@ -1325,6 +1337,7 @@ window.chrome?.webview?.addEventListener('message', event => {
   if (data.route) STATE.route = data.route;
   if (typeof data.page === 'string') STATE.page = data.page;
   if (typeof data.archiveCount === 'number') STATE.archiveCount = data.archiveCount;
+  if (typeof data.homeImage === 'string') STATE.homeImage=data.homeImage;
   if (data.prefs) {
     STATE.prefs = data.prefs;
     if (STATE.prefs['ui.animations']===false) STATE.prefs['motion.reduce']=true;
