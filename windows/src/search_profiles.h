@@ -118,6 +118,7 @@ struct ProfilePaths {
     std::filesystem::path downloadsFile() const { return profileDir / L"downloads.json"; }
     std::filesystem::path archiveFile() const { return profileDir / L"archive.json"; }
     std::filesystem::path vaultFile() const { return profileDir / L"vault.dpapi"; }
+    std::filesystem::path loginsFile() const { return profileDir / L"logins.dpapi"; }
     std::filesystem::path neverSaveFile() const { return profileDir / L"passwords.never"; }
     std::filesystem::path filtersFile() const { return baseDir / L"filters.txt"; }
 

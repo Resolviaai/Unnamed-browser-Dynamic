@@ -38,6 +38,7 @@
 #include "search_shield.h"
 #include "search_permissions.h"
 #include "search_vault.h"
+#include "login_store.h"
 #include "search_downloads.h"
 #include "search_lifecycle.h"
 #include "search_scripts.h"
@@ -223,6 +224,7 @@ static search::SpaceStore g_spaces;
 static search::TabGroupStore g_tabGroups;
 static search::BookmarkStore g_bookmarks;
 static search::HistoryStore g_history;
+static std::unique_ptr<search::logins::Store> g_logins; // per-profile SAPPION Password Manager store
 static search::CurtainStore g_curtain;
 static search::PermissionStore g_permissions;
 static search::Shield g_shield;
@@ -517,6 +519,11 @@ static void SaveBookmarks() {
     g_bookmarks.save(g_profilePaths.bookmarksFile());
     MarkChromeDirty();
 }
+static bool SaveLogins() {
+    if (g_bench || !g_logins) return false;
+    g_profilePaths.ensureDirectories();
+    return g_logins->save(g_profilePaths.loginsFile());
+}
 static void SaveHistoryAsync(bool immediate = false) {
     if (g_bench) return;
     g_profilePaths.ensureDirectories();
@@ -632,6 +639,8 @@ static void LoadActiveProfileStores() {
     g_curtain.load(g_profilePaths.readCurtainFile());
     g_permissions.clearAll();
     g_permissions.load(g_profilePaths.readPermissionsFile());
+    g_logins = std::make_unique<search::logins::Store>(g_profiles.activeProfileId);
+    g_logins->read(g_profilePaths.loginsFile()); // missing file = empty store; undecryptable file stays unread (never overwritten blindly on load)
     g_tabGroups.groups.clear();
     LoadArchive();
     LoadCustomFiltersFile();
@@ -1472,6 +1481,217 @@ static bool PromptTextDialog(const std::wstring& title, const std::wstring& init
     SetForegroundWindow(g_hwnd);
     if (st.accepted) outText = st.result;
     return st.accepted;
+}
+
+// ------------------------------------------------------------------ SAPPION Password Manager
+// Native dialog, reachable only after Windows Hello verification. Passwords
+// stay DPAPI-sealed in the per-profile store; the dialog reveals a selection
+// into a masked edit only for this verified session and wipes it on close.
+static bool VerifyHelloGate(std::wstring& failToast) {
+    switch (search::PasswordVault::verifyUserWithHello(
+                g_hwnd, L"Verify your identity to use SAPPION Password Manager.")) {
+        case search::HelloStatus::Verified: return true;
+        case search::HelloStatus::Cancelled:
+            failToast = L"Verification cancelled."; return false;
+        case search::HelloStatus::Unavailable:
+            failToast = L"Windows Hello is not available. Set up a PIN, fingerprint or face in Windows Settings, then try again.";
+            return false;
+        default:
+            failToast = L"Windows verification failed. Try again."; return false;
+    }
+}
+
+struct PasswordManagerState {
+    HWND hwnd = nullptr, list = nullptr, site = nullptr, user = nullptr, pass = nullptr, showBox = nullptr;
+    int editing = -1;
+    bool done = false;
+
+    static std::wstring EditText(HWND e) {
+        std::wstring s;
+        const int n = GetWindowTextLengthW(e);
+        if (n > 0) { s.resize((size_t)n); GetWindowTextW(e, s.data(), n + 1); }
+        return s;
+    }
+    void WipePassEdit() {
+        auto pw = EditText(pass);
+        search::vault_detail::SecureZeroWStr(pw);
+        SetWindowTextW(pass, L"");
+    }
+    void refresh(int keepSelection = -1) {
+        SendMessageW(list, LB_RESETCONTENT, 0, 0);
+        if (g_logins) {
+            for (const auto& e : g_logins->entries()) {
+                std::wstring label = e.origin + L"  \u2014  " + (e.user.empty() ? L"(no username)" : e.user);
+                SendMessageW(list, LB_ADDSTRING, 0, (LPARAM)label.c_str());
+            }
+        }
+        if (keepSelection >= 0 && g_logins && (size_t)keepSelection < g_logins->entries().size()) {
+            SendMessageW(list, LB_SETCURSEL, keepSelection, 0);
+            loadSelected();
+        }
+    }
+    void clearFields() {
+        editing = -1;
+        SendMessageW(list, LB_SETCURSEL, (WPARAM)(INT_PTR)-1, 0);
+        WipePassEdit();
+        SetWindowTextW(site, L"");
+        SetWindowTextW(user, L"");
+        SetFocus(site);
+    }
+    void loadSelected() {
+        if (!g_logins) return;
+        const int sel = (int)SendMessageW(list, LB_GETCURSEL, 0, 0);
+        if (sel == LB_ERR || (size_t)sel >= g_logins->entries().size()) return;
+        editing = sel;
+        const auto& e = g_logins->entries()[(size_t)sel];
+        SetWindowTextW(site, e.origin.c_str());
+        SetWindowTextW(user, e.user.c_str());
+        std::wstring pw;
+        if (g_logins->reveal((size_t)sel, pw)) SetWindowTextW(pass, pw.c_str());
+        search::vault_detail::SecureZeroWStr(pw);
+    }
+    void saveCurrent() {
+        if (!g_logins) return;
+        auto siteText = EditText(site);
+        auto userText = EditText(user);
+        auto passText = EditText(pass);
+        struct Wipe { std::wstring& s; ~Wipe() { search::vault_detail::SecureZeroWStr(s); } } w1{siteText}, w2{userText}, w3{passText};
+        if (!g_logins->put(editing, siteText, userText, passText)) {
+            MessageBoxW(hwnd, L"Could not save this login. Check that the website address is valid "
+                              L"(for example https://example.com), user and site are not already saved, "
+                              L"and a password was entered.",
+                        L"SAPPION Password Manager", MB_OK | MB_ICONWARNING);
+            return;
+        }
+        if (!SaveLogins()) {
+            MessageBoxW(hwnd, L"Saved in memory but could not write the encrypted store to disk.",
+                        L"SAPPION Password Manager", MB_OK | MB_ICONERROR);
+            return;
+        }
+        WipePassEdit();
+        refresh(editing >= 0 ? editing : (int)g_logins->entries().size() - 1);
+    }
+    void deleteSelected() {
+        if (!g_logins || editing < 0) return;
+        if (MessageBoxW(hwnd, L"Delete this saved login? This cannot be undone.",
+                        L"SAPPION Password Manager", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) return;
+        const int idx = editing;
+        if (!g_logins->remove((size_t)idx) || !SaveLogins()) {
+            MessageBoxW(hwnd, L"Could not delete this login.", L"SAPPION Password Manager", MB_OK | MB_ICONERROR);
+            return;
+        }
+        WipePassEdit();
+        editing = -1;
+        refresh();
+    }
+};
+
+static LRESULT CALLBACK PasswordManagerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    auto* st = reinterpret_cast<PasswordManagerState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    switch (msg) {
+    case WM_NCCREATE: {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+        st = reinterpret_cast<PasswordManagerState*>(cs->lpCreateParams);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)st);
+        if (st) st->hwnd = hwnd;
+        break;
+    }
+    case WM_COMMAND: {
+        if (!st) break;
+        const int id = LOWORD(wp);
+        if (id == 1000 && HIWORD(wp) == LBN_SELCHANGE) st->loadSelected();
+        else if (id == 1000 && HIWORD(wp) == LBN_DBLCLK) { st->loadSelected(); SetFocus(st->pass); }
+        else if (id == 1001) st->clearFields();                 // Add
+        else if (id == 1002) st->saveCurrent();                 // Save login
+        else if (id == 1003) st->deleteSelected();              // Delete
+        else if (id == 1004) {                                  // Show password
+            const bool show = SendMessageW(st->showBox, BM_GETCHECK, 0, 0) == BST_CHECKED;
+            SendMessageW(st->pass, EM_SETPASSWORDCHAR, show ? 0 : L'\u2022', 0);
+        }
+        else if (id == IDCANCEL) { st->done = true; DestroyWindow(hwnd); }
+        break;
+    }
+    case WM_CLOSE:
+        if (st) { st->done = true; DestroyWindow(hwnd); }
+        return 0;
+    case WM_DESTROY:
+        if (st) st->WipePassEdit();
+        break;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void OpenPasswordManager() {
+    static bool s_reg = false;
+    if (!s_reg) {
+        WNDCLASSW wc{};
+        wc.lpfnWndProc = PasswordManagerWndProc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpszClassName = L"SearchPasswordManagerDlg";
+        wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+        RegisterClassW(&wc);
+        s_reg = true;
+    }
+    PasswordManagerState st;
+    RECT pr{}; GetWindowRect(g_hwnd, &pr);
+    const int w = Px(620), h = Px(480);
+    const int x = (pr.left + pr.right - w) / 2, y = (pr.top + pr.bottom - h) / 2;
+    HINSTANCE inst = GetModuleHandleW(nullptr);
+    st.hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"SearchPasswordManagerDlg", L"SAPPION Password Manager",
+                              WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y, w, h, g_hwnd, nullptr, inst, &st);
+    if (!st.hwnd) return;
+    BOOL dark = g_theme.dark ? TRUE : FALSE;
+    DwmSetWindowAttribute(st.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+    DWORD corner = 2;
+    DwmSetWindowAttribute(st.hwnd, 33, &corner, sizeof(corner));
+    auto addCtrl = [&](const wchar_t* cls, const wchar_t* text, DWORD style, int cx, int cy, int cw, int ht, int id) {
+        HWND c = CreateWindowExW(WS_EX_CLIENTEDGE, cls, text, style, Px((float)cx), Px((float)cy), Px((float)cw), Px((float)ht), st.hwnd,
+                                 (HMENU)(INT_PTR)id, inst, nullptr);
+        if (g_editFont && c) SendMessageW(c, WM_SETFONT, (WPARAM)g_editFont, TRUE);
+        return c;
+    };
+    st.list = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"",
+                              WS_CHILD | WS_VISIBLE | WS_VSCROLL | LBS_NOTIFY, Px(14), Px(14), w - Px(28), Px(150),
+                              st.hwnd, (HMENU)1000, inst, nullptr);
+    if (g_editFont && st.list) SendMessageW(st.list, WM_SETFONT, (WPARAM)g_editFont, TRUE);
+    auto label = [&](const wchar_t* text, int cy) {
+        HWND c = CreateWindowExW(0, L"STATIC", text, WS_CHILD | WS_VISIBLE, Px(14), Px((float)cy), Px(120), Px(22),
+                                 st.hwnd, nullptr, inst, nullptr);
+        if (g_editFont && c) SendMessageW(c, WM_SETFONT, (WPARAM)g_editFont, TRUE);
+    };
+    label(L"Website", 178);
+    label(L"Username", 214);
+    label(L"Password", 250);
+    st.site = addCtrl(L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 140, 176, 380, 26, 1010);
+    st.user = addCtrl(L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 140, 212, 380, 26, 1011);
+    st.pass = addCtrl(L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | ES_PASSWORD, 140, 248, 380, 26, 1012);
+    st.showBox = CreateWindowExW(0, L"BUTTON", L"Show password",
+                                 WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, Px(140), Px(282), Px(160), Px(24),
+                                 st.hwnd, (HMENU)1004, inst, nullptr);
+    if (g_editFont && st.showBox) SendMessageW(st.showBox, WM_SETFONT, (WPARAM)g_editFont, TRUE);
+    struct Btn { const wchar_t* text; int id; int cx; };
+    const int by = h - Px(48);
+    for (auto b : {Btn{L"Add login", 1001, 14}, Btn{L"Save login", 1002, 110}, Btn{L"Delete login", 1003, 216}, Btn{L"Close", IDCANCEL, 470}}) {
+        HWND btn = CreateWindowExW(0, L"BUTTON", b.text, WS_CHILD | WS_VISIBLE | (b.id == 1002 ? BS_DEFPUSHBUTTON : 0),
+                                   Px((float)b.cx), by, Px(88), Px(30), st.hwnd, (HMENU)(INT_PTR)b.id, inst, nullptr);
+        if (g_editFont && btn) SendMessageW(btn, WM_SETFONT, (WPARAM)g_editFont, TRUE);
+    }
+    EnableWindow(g_hwnd, FALSE);
+    ShowWindow(st.hwnd, SW_SHOW);
+    st.refresh();
+    MSG msg{};
+    while (!st.done && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
+            SendMessageW(st.hwnd, WM_COMMAND, IDCANCEL, 0);
+            continue;
+        }
+        if (!IsDialogMessageW(st.hwnd, &msg)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    EnableWindow(g_hwnd, TRUE);
+    SetForegroundWindow(g_hwnd);
 }
 
 // ------------------------------------------------------------------ Animation pacer helpers
@@ -3043,6 +3263,64 @@ static void HandleInternalMessage(Tab* t, ICoreWebView2WebMessageReceivedEventAr
         if (g_bench || t != ActiveTab() || t->internalRoute != L"settings" || t->internalPage != L"passwords") return;
         if (type == "signInOptions") ShellExecuteW(g_hwnd, L"open", L"ms-settings:signinoptions", nullptr, nullptr, SW_SHOWNORMAL);
         else PostMessageW(g_hwnd, WM_APP_CLEAR_PASSWORDS, t->id, 0);
+    } else if (type == "openManager" || type == "importLogins" || type == "exportLogins" || type == "eraseLogins") {
+        if (g_bench || t != ActiveTab() || t->internalRoute != L"settings" || t->internalPage != L"passwords" || !g_logins) return;
+        std::wstring failToast;
+        if (!VerifyHelloGate(failToast)) { HydrateInternalTab(t, failToast); return; }
+        if (type == "openManager") {
+            OpenPasswordManager();
+            HydrateInternalTab(t, g_logins->entries().size() == 1 ? L"1 login in Password Manager"
+                                                                  : L"Password Manager closed");
+        } else if (type == "importLogins") {
+            wchar_t path[MAX_PATH]{};
+            OPENFILENAMEW ofn{sizeof(ofn)};
+            ofn.hwndOwner = g_hwnd;
+            ofn.lpstrFilter = L"CSV Password Files (*.csv)\0*.csv\0All Files (*.*)\0*.*\0";
+            ofn.lpstrFile = path; ofn.nMaxFile = MAX_PATH;
+            ofn.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+            if (GetOpenFileNameW(&ofn)) {
+                std::string csv;
+                search::CsvImportResult res;
+                const bool readOk = search::ReadFileAll(path, csv, 3ULL * 1024 * 1024);
+                const bool ok = readOk && g_logins->importCsv(csv, res) && SaveLogins();
+                search::vault_detail::SecureZeroStr(csv);
+                HydrateInternalTab(t, ok ? (L"Imported " + std::to_wstring(res.kept) + L" login(s), skipped " +
+                                           std::to_wstring(res.skipped) + L". Existing logins were kept.")
+                                         : L"Import failed — not a valid passwords CSV. Nothing was changed.");
+            }
+        } else if (type == "exportLogins") {
+            wchar_t path[MAX_PATH] = L"sappion-passwords.csv";
+            OPENFILENAMEW ofn{sizeof(ofn)};
+            ofn.hwndOwner = g_hwnd;
+            ofn.lpstrFilter = L"CSV Password Files (*.csv)\0*.csv\0";
+            ofn.lpstrFile = path; ofn.nMaxFile = MAX_PATH;
+            ofn.lpstrDefExt = L"csv";
+            ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
+            if (GetSaveFileNameW(&ofn)) {
+                HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                bool ok = false;
+                if (file != INVALID_HANDLE_VALUE) {
+                    ok = g_logins->exportCsv([file](std::string_view chunk) {
+                        DWORD wrote = 0;
+                        return WriteFile(file, chunk.data(), (DWORD)chunk.size(), &wrote, nullptr) && wrote == chunk.size();
+                    });
+                    CloseHandle(file);
+                    if (!ok) DeleteFileW(path);
+                }
+                HydrateInternalTab(t, ok ? L"Passwords exported. Anyone with this file can read them — delete it as soon as you are done."
+                                         : L"Password export failed.");
+            }
+        } else { // eraseLogins
+            if (MessageBoxW(g_hwnd,
+                            L"Permanently delete all logins in SAPPION Password Manager for this profile?\n\n"
+                            L"WebView2's own saved passwords and Windows passkeys are not affected.",
+                            L"Delete all Password Manager data", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES) {
+                g_logins->clear();
+                HydrateInternalTab(t, SaveLogins() ? L"All Password Manager logins deleted" : L"Could not clear the password store.");
+            } else {
+                HydrateInternalTab(t);
+            }
+        }
     } else if (type == "clearBrowsingData") {
         bool doHist = msg.getBool("history", false);
         bool doCookies = msg.getBool("cookies", false);
@@ -5855,3 +6133,4 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int) {
     CoUninitialize();
     return g_bench ? g_benchExit : 0;
 }
+

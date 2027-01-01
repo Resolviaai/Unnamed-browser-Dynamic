@@ -1,9 +1,11 @@
 // Standalone unit tests for search_prefs.h, search_profiles.h, search_data.h, search_scripts.h.
 // Compile with: cl.exe /nologo /std:c++20 /O2 /EHsc /W4 /utf-8 /DNOMINMAX /DUNICODE /D_UNICODE data_profiles_tests.cpp /link ole32.lib crypt32.lib webauthn.lib
+#include <winsock2.h> // must precede ws2tcpip.h (pulled in via search_permissions.h)
 #include "../src/search_prefs.h"
 #include "../src/search_profiles.h"
 #include "../src/search_data.h"
 #include "../src/search_scripts.h"
+#include "../src/login_store.h"
 
 #include <atomic>
 #include <cassert>
@@ -560,6 +562,50 @@ int main() {
         CHECK(v.toMetaJson().dump().find("s3cr3t") == std::string::npos);
         v.remove(v.entries[0].id);
         CHECK(v.entries.empty());
+    }
+
+    // 15. SAPPION Password Manager store: sealed roundtrip, CSV in/out
+    {
+        search::logins::Store store(L"test-profile-15");
+        CHECK(store.entries().empty());
+        CHECK(store.put(-1, L"https://example.com", L"alice", L"s3cret,with\"quote"));
+        CHECK(!store.put(-1, L"https://example.com", L"alice", L"other")); // duplicate rejected
+        CHECK(!store.put(-1, L"https://example.com", L"bob", L""));        // empty password rejected
+        CHECK(store.put(-1, L"wikipedia.org", L"", L"bare-host-pw"));      // bare host -> https origin
+        CHECK(store.entries().size() == 2);
+        std::wstring pw;
+        CHECK(store.reveal(0, pw) && pw == L"s3cret,with\"quote");
+        CHECK(store.put(0, L"https://example.com", L"alice", L"rotated"));
+        CHECK(store.reveal(0, pw) && pw == L"rotated");
+
+        const fs::path file = tmp / L"logins.dpapi";
+        CHECK(store.save(file));
+        search::logins::Store loaded(L"test-profile-15");
+        CHECK(loaded.read(file));
+        CHECK(loaded.entries().size() == 2);
+        CHECK(loaded.reveal(1, pw) && pw == L"bare-host-pw");
+        search::logins::Store wrongScope(L"someone-else");
+        CHECK(!wrongScope.read(file)); // DPAPI scope binding rejects other profiles
+
+        std::string csvOut;
+        CHECK(store.exportCsv([&](std::string_view chunk) { csvOut.append(chunk); return true; }));
+        CHECK(csvOut.rfind("name,url,username,password,note\r\n", 0) == 0);
+        CHECK(csvOut.find("alice,") != std::string::npos);
+        CHECK(csvOut.find("rotated") != std::string::npos);
+
+        search::logins::Store imported(L"test-profile-15");
+        search::CsvImportResult res;
+        const std::string csvIn =
+            "name,url,username,password,note\r\n"
+            "Example,https://example.com,carol,\"p,w\"\"x\",\r\n"
+            "Bad,https://example.com,carol,dupe,\r\n"
+            "short,row\r\n";
+        CHECK(imported.importCsv(csvIn, res));
+        CHECK(res.kept == 1 && res.skipped == 2);
+        CHECK(imported.entries().size() == 1);
+        CHECK(imported.reveal(0, pw) && pw == L"p,w\"x");
+        CHECK(!imported.importCsv("no,headers,here\r\n1,2,3\r\n", res)); // invalid doc leaves store untouched
+        CHECK(imported.entries().size() == 1);
     }
 
     std::error_code ec;
