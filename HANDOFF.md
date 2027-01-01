@@ -1,6 +1,28 @@
 # SAPPION · 1 January 2027
 
-## Latest local checkpoint · Windows new tab and Settings
+## Latest checkpoint · Favicons, history, notifications, password manager, dictation (1 Jan evening)
+
+Start in C:\CODE\Dynamic. Commits `3341abf`, `c4c5ac5`, `ddbccce` are pushed to `origin/main`. This section supersedes the installed-build hashes below.
+
+### Installed build
+
+- `windows/build/SAPPION.exe` (1,820,160 B, 01-01-2027 12:11) and identical `windows/build/Search.exe` copy: SHA-256 `0CEDC986A3DEFB64849F0D92E500BCE40A7AE3F98E94EC04FAAC3535E03FC9E5`. Relaunched and left running (responding, title SAPPION). Refresh the `Search.exe` copy after every production build.
+
+### What changed
+
+- **Real favicons everywhere** (`c4c5ac5`): tabs, pinned tabs and the bookmarks bar draw the site's actual favicon. Tabs use WebView2 `ICoreWebView2_15.GetFavicon` PNG via `FaviconChanged` + post-navigation fetch, decoded through WIC into a renderer bitmap cache (`d2d_chrome.h`); private tabs cache by tab id only, never by origin. Bookmark-bar origins fetch their own `/favicon.ico` once (WinHTTP, detached thread, result posted back). Fallbacks are host-derived letters — blank tabs draw a plus, never the page title's first letter. Verified live: a Google "G" favicon rendered in both the sidebar tab mark and the bookmark bar.
+- **History dates + export** (`c4c5ac5`): each row shows visit date · time; late `DocumentTitleChanged` titles now update stored entries (`HistoryStore::updateTitle`); Export writes the full history (not the 500-row page cap) as CSV with `Title,URL,Visits,Last visited` local timestamps.
+- **Notifications settings** (`3341abf`): dedicated settings page with pause-all, ask toggle, Windows-settings shortcut and per-site rules. Delivery is suppressed in `NotificationReceived` as well as at prompt time (including prior WebView2 grants); private grants are per-tab in memory. The old combined permissions switch moved here.
+- **SAPPION Password Manager** (`ddbccce`): per-profile `logins.dpapi` (`windows/src/login_store.h`) — every password DPAPI-sealed with profile+origin+user-bound entropy inside a sealed file; no connection to page scripts, WebView2's autosave store (labelled separately in Settings) or the legacy vault. Settings → Passwords offers Unlock manager / Import CSV / Export CSV / Delete all, each Hello-gated via `UserConsentVerifier` (no Hello = manager stays locked). Native dialog lists/adds/edits/deletes logins and reveals the selected password masked for the verified session. Import is all-or-nothing browser CSV; export warns plainly and deletes partial files.
+- **Dictation fixes**: SAPI emits no audio-level events in silence (proven with a standalone probe: full chain HRESULT 0, zero events in 6 s of silence), so the waveform now pulses a baseline while listening; false recognitions/empty phrases no longer kill the session; real audio extends the 20 s timeout; starting from a non-blank tab explains itself via toast instead of failing silently.
+- **Layout consistency**: settings rows/actions aligned at three widths (checked), themes gained Amber + inline color editor, and in sidebar layout the bookmarks bar now shares the 32 DIP caption row instead of floating as a second strip above the page (the marked screenshot gap). Top layout unchanged (single 40 DIP strip).
+
+### Verification
+
+- Native suites: core 2885, data/profiles **397** (24 new Password Manager store checks), privacy 282, downloads 129, extensions 154 — 3,847 total, zero `/W4` warnings. `check_settings.py`, `check_window.py`, `check_renderer.py` pass on the bench build.
+- Live: favicon rendering (tab + bookmark bar), graceful close/relaunch, production build hash-checked. Not live-verified: the Hello prompt itself and speech recognition with a real voice (probe proved the SAPI chain and event interests; the dialog gate needs the user's Windows authentication). Use a disposable profile for a first manager test: Settings → Passwords → Unlock manager.
+
+## Previous local checkpoint · Windows new tab and Settings
 
 Start in C:\CODE\Dynamic. This work follows local commit 5e06cd7. Use this section before the older notes. Changes are local. No GitHub push, public release, deployment or domain change was made.
 
