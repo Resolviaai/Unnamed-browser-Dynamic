@@ -1998,6 +1998,7 @@ private:
             else if (theme == L"forest") pair(0x134e4a, 0x0f172a);
             else if (theme == L"ocean") pair(0x082056, 0x087f91);
             else if (theme == L"rose") pair(0xffe2e6, 0xe4d8fc);
+            else if (theme == L"amber") pair(0x682f3b, 0xb95d33);
             else if (theme == L"graphite") pair(0x343842, 0x101114);
             else if (theme == L"custom") pair(wcstoul(prefs.colorStart.c_str()+1,nullptr,16),
                                                wcstoul(prefs.colorEnd.c_str()+1,nullptr,16));

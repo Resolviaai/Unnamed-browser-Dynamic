@@ -891,6 +891,7 @@ struct Preferences {
     bool phishingProtection = true;           // local homograph/phishing check (zero telemetry)
     bool smartScreenEnabled = false;          // opt-in WebView2 SmartScreen/reputation check (off by default)
     bool notificationsAsk = true;
+    bool notificationsPaused = false;
 
     // Updates / Dev
     bool updateAuto = true;
@@ -933,7 +934,7 @@ struct Preferences {
         tabsDimSleeping = j.getBool("tabs.sleep.dim", tabsDimSleeping);
         assignEnum("glyph", glyph, {L"icons", L"letters"});
         assignEnum("pins.corner", pinCorner, {L"sharp", L"boxy", L"rounded", L"round"});
-        assignEnum("home.theme", homeTheme, {L"off", L"minimal", L"aurora", L"dusk", L"paper", L"forest", L"grid", L"ocean", L"rose", L"graphite", L"custom"});
+        assignEnum("home.theme", homeTheme, {L"off", L"minimal", L"aurora", L"dusk", L"paper", L"forest", L"grid", L"ocean", L"rose", L"graphite", L"amber", L"custom"});
         if (ValidThemeColor(j.getWStr("home.start"))) colorStart = j.getWStr("home.start");
         if (ValidThemeColor(j.getWStr("home.end"))) colorEnd = j.getWStr("home.end");
         assignEnum("home.direction", gradientDirection, {L"diagonal", L"horizontal", L"vertical"});
@@ -1036,6 +1037,7 @@ struct Preferences {
         }
         phishingProtection = j.getBool("privacy.phishingProtection", phishingProtection);
         smartScreenEnabled = j.getBool("privacy.smartScreen", smartScreenEnabled);
+        notificationsPaused = j.getBool("notifications.paused", notificationsPaused);
         notificationsAsk = j.getBool("notifications.ask", notificationsAsk);
 
         updateAuto = j.getBool("update.install", updateAuto);
@@ -1141,6 +1143,7 @@ struct Preferences {
         j.obj["privacy.blockThirdPartyCookies"] = Json::makeBool(blockThirdPartyCookies);
         j.obj["privacy.phishingProtection"] = Json::makeBool(phishingProtection);
         j.obj["privacy.smartScreen"] = Json::makeBool(smartScreenEnabled);
+        j.obj["notifications.paused"] = Json::makeBool(notificationsPaused);
         j.obj["notifications.ask"] = Json::makeBool(notificationsAsk);
 
         j.obj["update.install"] = Json::makeBool(updateAuto);
@@ -1190,7 +1193,7 @@ struct Preferences {
         else if (key == "tabs.sleep.dim" && val.type == Json::Bool) tabsDimSleeping = val.b;
         else if (key == "glyph") return applyEnum(glyph, {L"icons", L"letters"});
         else if (key == "pins.corner") return applyEnum(pinCorner, {L"sharp", L"boxy", L"rounded", L"round"});
-        else if (key == "home.theme") return applyEnum(homeTheme, {L"off", L"minimal", L"aurora", L"dusk", L"paper", L"forest", L"grid", L"ocean", L"rose", L"graphite", L"custom"});
+        else if (key == "home.theme") return applyEnum(homeTheme, {L"off", L"minimal", L"aurora", L"dusk", L"paper", L"forest", L"grid", L"ocean", L"rose", L"graphite", L"amber", L"custom"});
         else if (key == "home.start" || key == "home.end") {
             auto color = Utf8ToWide(val.str);
             if (!ValidThemeColor(color)) return false;
@@ -1283,6 +1286,7 @@ struct Preferences {
         }
         else if ((key == "privacy.phishingProtection" || key == "privacy.phishing") && val.type == Json::Bool) phishingProtection = val.b;
         else if (key == "privacy.smartScreen" && val.type == Json::Bool) smartScreenEnabled = val.b;
+        else if (key == "notifications.paused" && val.type == Json::Bool) notificationsPaused = val.b;
         else if (key == "notifications.ask" && val.type == Json::Bool) notificationsAsk = val.b;
         else if (key == "update.install" && val.type == Json::Bool) updateAuto = val.b;
         else if (key == "devtools" && val.type == Json::Bool) devToolsEnabled = val.b;

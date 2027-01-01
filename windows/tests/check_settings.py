@@ -41,10 +41,20 @@ try {
   render();
   document.querySelector('[data-val="forest"]').click();
   if(STATE.prefs['home.theme']!=='forest') throw Error('forest');
-  const color=document.querySelector('[data-key="home.start"]');
+  const start=document.querySelector('[data-key="home.start"]');
+  start.click();
+  const editor=document.querySelector('#colorEditor');
+  if(!editor||editor.hidden||document.querySelector('input[type=color]')) throw Error('inline colors');
+  const color=editor.querySelector('.hex');
   color.value='#579ace';
-  color.dispatchEvent(new Event('change',{bubbles:true}));
+  color.dispatchEvent(new Event('input',{bubbles:true}));
+  if(editor.querySelector('[type=range]').value!=='87') throw Error('channel conversion');
+  editor.requestSubmit();
   if(STATE.prefs['home.theme']!=='custom'||STATE.prefs['home.start']!=='#579ace') throw Error('custom');
+  document.querySelector('[data-key="home.end"]').click();
+  document.querySelector('[data-action="sampleColor"]').click();
+  document.querySelector('[data-action="cancelColor"]').click();
+  if(STATE.prefs['home.end']) throw Error('cancel color');
   const form=document.querySelector('form.links');
   form.elements[0].value='Example';
   form.elements[1].value='https://example.org';
@@ -64,6 +74,13 @@ try {
   render();
   if(document.querySelector('.unsafe')|| !document.querySelector('[data-rpc="signInOptions"]')||
      !document.querySelector('[data-rpc="clearPasswords"]')) throw Error('password page');
+  for(const rpc of ['openManager','importLogins','exportLogins','eraseLogins'])
+    if(!document.querySelector('[data-rpc="'+rpc+'"]')) throw Error('missing '+rpc);
+  STATE.page='notifications';
+  STATE.permissions=[{host:'https://sample.test',kind:'notifications',decision:'allow'}];
+  render();
+  if(owners.get('notifications.ask')!=='notifications'||owners.get('notifications.paused')!=='notifications'||
+      document.querySelector('.notification-rule select')?.value!=='allow') throw Error('notifications');
   STATE.page='extensions';
   STATE.extensionActive=false;
   render();
@@ -75,6 +92,19 @@ try {
   STATE.extensions=[{id:'a'.repeat(32),name:'<img alt="unsafe">',enabled:true}];
   render();
   if(document.querySelector('bdi img') || !document.querySelector('[data-rpc="disableExtension"]')) throw Error('extension list');
+  const actions=[...document.querySelectorAll('.actions')];
+  if(actions.length!==2) throw Error('missing action columns');
+  for(const width of ['740px','540px','310px']){
+    const view=document.getElementById('view');
+    view.style.width=width;
+    for(let col of [0,1]) {
+      const rects=actions.map(el=>el.children[col].getBoundingClientRect());
+      if(Math.abs(rects[0].left-rects[1].left)>1||Math.abs(rects[0].width-rects[1].width)>1)
+        throw Error('misaligned buttons '+width);
+      if(actions.some(a=>a.children[col].scrollWidth>a.children[col].clientWidth+1)) throw Error('button clipped '+width);
+    }
+    view.style.width='';
+  }
   STATE.extensionRequested=false;
   render();
   if (document.querySelector('[data-rpc="loadExtension"]')?.textContent!=='Keep enabled') throw Error('bad opt-out state');
@@ -91,13 +121,13 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
     print(actual)
     assert actual['origin']=='https://search.internal' and actual['page']=='Extensions'
     assert actual['versioned'] and actual['enable'] and actual['gap'] >= 6
-    for route, title in [('sappion://settings/themes','Themes'), ('search://passwords','Passwords'),
+    for route, title in [('sappion://settings/themes','Themes'), ('sappion://settings/notifications','Notifications'), ('search://passwords','Passwords'),
                          ('sappion://settings/keyboard','Keyboard & Mouse')]:
         subprocess.run([sys.argv[1],'--bench',route,str(internal)],check=True,timeout=40)
         current=json.loads(internal.read_text())['probe']
         print(current)
         assert current['page']==title and current['passwords']==1
-        if title=='Themes': assert current['swatches']==11
+        if title=='Themes': assert current['swatches']==12
         if title.startswith('Keyboard'): assert current['bindings'] >= 35
     src=Path(folder)/'settings.html'
     out=Path(folder)/'settings.json'

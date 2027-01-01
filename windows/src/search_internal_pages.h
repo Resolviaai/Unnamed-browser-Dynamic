@@ -45,18 +45,19 @@ html,body{height:100%;background:var(--ground);color:var(--ink);font:13px/1.45 "
 .nav-item:hover{background:var(--hover);color:var(--ink)}
 .nav-item.active{background:var(--wash);color:var(--ink);font-weight:500}
 .nav-item svg{width:15px;height:15px;flex-shrink:0;opacity:.9}
-.main{flex:1;overflow-y:auto;padding:34px 42px 80px}
-.page{max-width:740px;margin:0 auto}
+.main{flex:1;min-width:0;overflow-y:auto;scrollbar-gutter:stable;padding:32px 40px 72px}
+.rail,.main{scrollbar-width:thin;scrollbar-color:var(--faint) transparent}
+.page{max-width:740px;margin:0 auto;container-type:inline-size}
 .page-title{font-size:22px;font-weight:600;letter-spacing:-.02em;margin-bottom:6px}
-.page-sub{color:var(--muted);font-size:13px;margin-bottom:22px}
-.group-label{font-size:11.5px;font-weight:600;color:var(--muted);letter-spacing:.02em;margin:22px 0 8px 2px}
+.page-sub{color:var(--muted);font-size:13px;margin-bottom:20px}
+.group-label{font-size:11.5px;font-weight:600;color:var(--muted);letter-spacing:.02em;margin:24px 0 8px}
 .card{background:var(--card);border:1px solid var(--hairline);border-radius:var(--radius);overflow:hidden}
-.row{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:46px;padding:10px 15px;border-bottom:1px solid var(--hairline)}
+.row{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:56px;padding:12px 16px;border-bottom:1px solid var(--hairline)}
 .row:last-child{border-bottom:none}
-.row-info{display:flex;flex-direction:column;gap:2px;min-width:0}
+.row-info{flex:1 1 auto;display:flex;flex-direction:column;gap:3px;min-width:0;overflow-wrap:anywhere}
 .row-title{font-size:13px;font-weight:500;color:var(--ink)}
 .row-desc{font-size:11.5px;color:var(--muted);line-height:1.35}
-.row-ctrl{display:flex;align-items:center;gap:8px;flex-shrink:0;flex-wrap:wrap}
+.row-ctrl{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-shrink:0;flex-wrap:wrap;max-width:100%}
 button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible,.swatch:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .sw{position:relative;width:36px;height:20px;border-radius:999px;background:var(--faint);border:none;cursor:pointer;transition:background .14s ease-out;flex-shrink:0}
 .sw::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform .14s ease-out;box-shadow:0 1px 2px rgba(0,0,0,.22)}
@@ -112,22 +113,59 @@ select:focus,input:focus,textarea:focus{border-color:var(--focus)}
 .grid-add{display:grid;grid-template-columns:1fr 1fr 1fr auto;gap:8px;padding:12px 14px;border-bottom:1px solid var(--hairline)}
 .brand-head{display:flex;align-items:center;gap:14px;margin-bottom:20px}
 .brand-mark{width:46px;height:46px;border-radius:12px;background:var(--accent);color:var(--accent-ink);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:22px;letter-spacing:-.04em}
-.theme-swatches{display:grid;grid-template-columns:repeat(auto-fit,minmax(92px,1fr));gap:10px;padding:14px}
-.swatch{height:52px;border-radius:9px;border:2px solid var(--hairline);cursor:pointer;display:flex;align-items:flex-end;padding:5px 7px;font-size:10.5px;font-weight:500;color:var(--ink)}
-.swatch.active{outline:2px solid var(--ink);outline-offset:2px}
-.swatch span{background:#111b;color:white;padding:2px 6px;border-radius:5px;font-size:12px}
-.preview{height:128px;display:grid;place-content:center;justify-items:center;gap:8px;text-align:center}
-.preview b,.preview span{background:#171717aa;color:white;padding:5px 12px;border-radius:9px}
-.preview span{min-width:180px;font-size:11.5px}
+.theme-swatches{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;padding:16px;border-bottom:1px solid var(--hairline)}
+.swatch{position:relative;font:inherit;font-size:12px;color:var(--muted);background:none;border:0;display:grid;gap:6px;text-align:center;cursor:pointer;border-radius:8px}
+.swatch i{display:block;height:50px;border-radius:8px;box-shadow:inset 0 0 0 1px var(--hairline)}
+.swatch:hover,.swatch.active{color:var(--ink)}
+.swatch.active i{outline:2px solid var(--ink);outline-offset:2px}
+.swatch.active:after{content:'\2713';position:absolute;right:6px;top:6px;border-radius:50%;line-height:17px;width:17px;background:white;color:#171717;font-weight:700;box-shadow:0 1px 4px #0004}
+.preview{height:140px;display:grid;align-content:center;justify-items:center;gap:10px;border-bottom:1px solid var(--hairline)}
+.preview b{font-size:17px;letter-spacing:.02em}
+.preview span{background:#ffffff21;border:1px solid currentColor;padding:8px 12px;border-radius:11px;display:flex;gap:9px;align-items:center;min-width:min(270px,90%);font-size:12px}
+.preview svg{width:14px;height:14px}
 .links, .color-pair, .binding{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .links input{min-width:100px;width:0;flex:1}
 .links input[type=url]{flex:2}
-.color-pair label{display:flex;gap:6px;align-items:center}
-.color-pair input{cursor:pointer;border:1px solid var(--hairline);border-radius:6px;background:var(--ground)}
+.color-pair .color-stop{display:flex;align-items:center;justify-content:space-between;gap:10px;color:var(--ink);font:inherit;padding:0 10px;min-width:88px;height:32px;border:1px solid var(--hairline);border-radius:8px;background:var(--ground);cursor:pointer}
+.color-stop i,.color-dot{width:19px;height:19px;display:block;border-radius:50%;border:1px solid #8886}
+.color-stop[aria-expanded=true]{border-color:var(--focus)}
+.color-editor{background:var(--field);border-bottom:1px solid var(--hairline);padding:16px;display:grid;gap:12px}
+.color-editor[hidden]{display:none}
+.color-editor header,.color-editor footer{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.color-editor header strong{margin-right:auto}
+.color-editor .channels{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.channels label{display:grid;grid-template-columns:1fr auto;align-items:center;gap:6px;color:var(--muted)}
+.channels input[type=range]{grid-column:1/-1;appearance:none;border-radius:10px;cursor:pointer;width:100%;height:9px;border:1px solid var(--hairline);margin:6px 0}
+.channels input[type=range]::-webkit-slider-thumb{appearance:none;width:16px;height:16px;border-radius:50%;background:#fff;border:2px solid #222;box-shadow:0 0 0 1px #aaa}
+.channels input[type=number]{width:60px}
+.color-editor input.hex{font:12px Consolas,monospace;letter-spacing:.05em;width:92px}
+.color-editor input:invalid{border-color:var(--danger)}
+.color-editor footer .color-dot+.btn{margin-left:auto}
+.color-dot{cursor:pointer;width:22px;height:22px}
+.actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;align-items:center;width:276px;max-width:100%}
+.actions .btn{height:32px;padding:0 7px;white-space:nowrap}
+.actions .badge{justify-self:center}
+.actions>:only-child{grid-column:2}
+.rule-entry{display:grid;grid-template-columns:minmax(0,1fr) 134px 134px;gap:8px}
+.rule-entry input{min-width:0}
+.notification-rule select{width:100%}
+@container (max-width:620px){
+ .theme-swatches{grid-template-columns:repeat(4,minmax(0,1fr))}
+)SHTML")
+    + std::string(R"SHTML( .row{flex-wrap:wrap;gap:10px}.row:has(.actions) .row-info{flex-basis:100%}
+ .actions,.row-ctrl{margin-left:auto}.rule-entry{grid-template-columns:1fr 1fr}.rule-entry input{grid-column:1/-1}
+ .color-editor .channels{grid-template-columns:1fr;gap:8px}
+ .channels label{grid-template-columns:46px 1fr 60px}.channels input[type=range]{grid-column:2;grid-row:1}
+}
+@container (max-width:405px){
+ .theme-swatches{grid-template-columns:repeat(3,minmax(0,1fr))}
+ .row .row-info{flex-basis:100%}.actions{width:100%}.actions .btn{font-size:11px;padding:0 3px}
+ .seg,.row-ctrl,.binding{flex-wrap:wrap}.color-pair{margin-left:auto}
+}
 .binding select{width:150px}
 .btn:disabled{opacity:.5;cursor:default}
-.profile-card{display:flex;gap:14px;align-items:center;padding:18px;background:var(--frame);overflow-wrap:anywhere}
-.profile-card svg{width:26px;height:26px;flex:none}
+.profile-card{display:flex;flex-wrap:wrap;gap:16px;align-items:center;padding:16px;border-bottom:1px solid var(--hairline);background:var(--frame);overflow-wrap:anywhere}
+.profile-card .row-info{flex:1 1 210px}.profile-card button{margin-left:auto}.profile-card svg{width:26px;height:26px;flex:none}
 @media(max-width:930px){.rail{width:202px;min-width:202px}.main{padding:24px 18px 48px;min-width:0}.row{gap:8px}}
 @media(max-width:640px){
  .shell{flex-direction:column}.rail{width:100%;min-width:0;flex:none;max-height:116px;display:grid;grid-template-columns:repeat(5,max-content);padding:9px;gap:4px;overflow:auto}
@@ -155,8 +193,7 @@ select:focus,input:focus,textarea:focus{border-color:var(--focus)}
 </head>
 <body>
 <template id="shortcutCatalog">__SAPPION_KEYS__</template>
-)SHTML")
-    + std::string(R"SHTML(<div class="shell">
+<div class="shell">
   <aside class="rail" id="rail"></aside>
   <main class="main" id="mainScroll"><div class="page" id="view"></div></main>
 </div>
@@ -172,6 +209,7 @@ const ICONS = {
   globe:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="6"/><path d="M2.2 8h11.6M8 2a9.5 9.5 0 010 12M8 2a9.5 9.5 0 000 12"/></svg>',
   stack:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M2 6l6-3.5L14 6 8 9.5zM2 9.5l6 3.5 6-3.5"/></svg>',
   user:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="5.2" r="2.6"/><path d="M2.8 13.5c.8-2.6 2.8-4 5.2-4s4.4 1.4 5.2 4"/></svg>',
+  bell:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" stroke-linecap="round"><path d="M3.6 6.5a4.4 4.4 0 1 1 8.8 0c0 3 1.6 3.5 1.6 5H2c0-1.5 1.6-2 1.6-5ZM6.5 13.5a1.8 1.8 0 0 0 3 0"/></svg>',
   key:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="5.5" cy="8" r="3"/><path d="M8.5 8H14M12 8v2.2M14 8v1.5"/></svg>',
   shield:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M8 1.8l5 2v4c0 3.3-2.1 5.6-5 6.4-2.9-.8-5-3.1-5-6.4v-4z"/></svg>',
   lock:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5.2 7V5a2.8 2.8 0 015.6 0v2"/></svg>',
@@ -189,7 +227,7 @@ const ICONS = {
 const SPACE_COLORS = ['#6b707d','#3b7aeb','#299966','#e0801f','#d64557','#8f57db'];
 const PERM_KINDS = [
   ['camera','Camera'],['microphone','Microphone'],['geolocation','Location'],
-  ['notifications','Notifications'],['clipboardRead','Clipboard'],['autoplay','Autoplay'],
+  ['clipboardRead','Clipboard'],['autoplay','Autoplay'],
   ['midi','MIDI'],['popups','Popups'],['thirdPartyCookies','Third-party cookies'],['shield','Shield']
 ];
 
@@ -295,6 +333,7 @@ const SETTINGS_PAGES = [
   [
     {id:'passwords', title:'Passwords', icon:'key'},
     {id:'privacy', title:'Privacy & Security', icon:'shield'},
+    {id:'notifications', title:'Notifications', icon:'bell'},
     {id:'permissions', title:'Site Permissions', icon:'lock'},
     {id:'extensions', title:'Extensions', icon:'puzzle'},
     {id:'keyboard', title:'Keyboard & Mouse', icon:'kbd'},
@@ -313,7 +352,8 @@ const TOOL_PAGES = [
   {route:'import', title:'Bring Things Over', icon:'imp'},
 ];
 
-function swRow(title, desc, key, def=false) {
+)SHTML")
+    + std::string(R"SHTML(function swRow(title, desc, key, def=false) {
   const on = Boolean(STATE.prefs[key] ?? def);
   return `<div class="row" data-search="${esc(title+' '+desc)}">
     <div class="row-info"><div class="row-title">${esc(title)}</div>${desc?`<div class="row-desc">${esc(desc)}</div>`:''}</div>
@@ -374,8 +414,7 @@ function ensureRail() {
   ).join('') + `</div>`;
   rail.innerHTML = html;
   rail.dataset.built = '1';
-)SHTML")
-    + std::string(R"SHTML(  updateRailActive();
+  updateRailActive();
 }
 
 function go(route, page) {
@@ -391,6 +430,33 @@ function go(route, page) {
   if (rs) rs.value = '';
   updateRailActive();
   renderView();
+}
+function previewInk(theme,a,b) {
+  if(['off','minimal','grid'].includes(theme)) return 'var(--ink)';
+  if(theme!=='custom') return ['paper','rose'].includes(theme)?'#18191b':'white';
+  const light=c=>[.2126,.7152,.0722].reduce((v,k,i)=>v+k*parseInt(c.slice(1+2*i,3+2*i),16),0);
+  return light(a)+light(b)<286?'white':'#18191b';
+}
+function paintColor(editor,hex) {
+  if(!/^#[a-f\d]{6}$/i.test(hex)) return;
+  editor.querySelector('.hex').value=hex.toUpperCase();
+  editor.querySelector('i').style.background=hex;
+  const values=[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16));
+  editor.querySelectorAll('[data-channel]').forEach(input=>{
+    const i=Number(input.dataset.channel);
+    input.value=values[i];
+    const rgb=v=>`rgb(${values.map((n,j)=>i===j?v:n).join(',')})`;
+    if(input.type==='range') input.style.background=`linear-gradient(90deg,${rgb(0)},${rgb(255)})`;
+  });
+  const [a,b]=[...document.querySelectorAll('.color-stop')].map(btn=>{
+    const c=btn.dataset.key===editor.dataset.key?hex:btn.dataset.color;
+    btn.querySelector('i').style.background=c;
+    return c;
+  });
+  const preview=document.querySelector('.preview');
+  const angle=({horizontal:90,vertical:180})[STATE.prefs['home.direction']]||135;
+  preview.style.background=`linear-gradient(${angle}deg,${a},${b})`;
+  preview.style.color=previewInk('custom',a,b);
 }
 function renderSettingsPage(id) {
   switch (id) {
@@ -454,17 +520,24 @@ function renderSettingsPage(id) {
         ['paper','Paper','#f6f1e7','#e8dfd1'],['forest','Forest','#134e4a','#0f172a'],
         ['ocean','Ocean','#082056','#087f91'],['rose','Rose','#ffe2e6','#e4d8fc'],
         ['graphite','Graphite','#343842','#101114'],['grid','Grid','var(--ground)','var(--frame)'],
-        ['custom','Custom',start,end]
+        ['amber','Amber','#682f3b','#b95d33'],['custom','Custom',start,end]
       ];
       const bg=([k,n,a,b])=> (k==='grid'?'radial-gradient(#8885 1px,transparent 1px) 0 0 / 18px 18px,':'')+
         `linear-gradient(${angle}deg,${a},${b})`;
       const links=p['home.links'] || [];
       return `<div class="page-title">Themes</div><div class="page-sub">Personalize the background and shortcuts on new tabs.</div>
         <div class="card">
-          <div class="preview" style="background:${esc(bg(palettes.find(a=>a[0]===cur)||palettes[0]))}">${p['home.brand']===false?'':'<b>SAPPION</b>'}<span>Search or enter address</span></div>
-          <div class="theme-swatches">${palettes.map(a=>`<button class="swatch ${a[0]===cur?'active':''}" aria-pressed="${a[0]===cur}" style="background:${esc(bg(a))}" data-action="setPref" data-key="home.theme" data-val="${a[0]}"><span>${a[1]}</span></button>`).join('')}</div>
-          <div class="row"><div class="row-info"><div class="row-title">Custom colors</div><div class="row-desc">Choosing a color activates the custom theme.</div></div>
-            <div class="color-pair"><label>Start<input type="color" data-change="color" data-key="home.start" value="${esc(start)}"></label><label>End<input type="color" data-change="color" data-key="home.end" value="${esc(end)}"></label></div></div>
+          <div class="preview" style="background:${esc(bg(palettes.find(a=>a[0]===cur)||palettes[0]))};color:${previewInk(cur,start,end)}">${p['home.brand']===false?'':'<b>SAPPION</b>'}<span>${ICONS.search} Search or enter address</span></div>
+          <div class="theme-swatches">${palettes.map(a=>`<button class="swatch ${a[0]===cur?'active':''}" aria-pressed="${a[0]===cur}" data-action="setPref" data-key="home.theme" data-val="${a[0]}"><i style="background:${esc(bg(a))}"></i>${a[1]}</button>`).join('')}</div>
+          <div class="row"><div class="row-info"><div class="row-title">Custom colors</div><div class="row-desc">Choose a color at each end of the gradient.</div></div>
+            <div class="color-pair">${[['start','Start',start],['end','End',end]].map(([key,name,c])=>`<button class="color-stop" data-action="pickColor" aria-controls="colorEditor" aria-expanded="false" data-key="home.${key}" data-color="${esc(c)}"><i style="background:${esc(c)}"></i>${name}</button>`).join('')}</div></div>
+          <form class="color-editor" id="colorEditor" hidden>
+            <header><strong></strong><i class="color-dot"></i><input class="hex" type="text" maxlength="7" pattern="#[a-fA-F0-9]{6}" aria-label="Hex color" required></header>
+            <div class="channels">${['Red','Green','Blue'].map((name,i)=>`<label>${name}<input type="number" aria-label="${name} value" data-channel="${i}" min="0" max="255" required><input type="range" aria-label="${name} slider" data-channel="${i}" min="0" max="255"></label>`).join('')}</div>
+)SHTML")
+    + std::string(R"SHTML(            <footer>${['#152837','#16586c','#315c50','#6660a7','#ab5767','#efbb7a'].map(c=>`<button type="button" class="color-dot" data-action="sampleColor" data-color="${c}" aria-label="Choose ${c}" style="background:${c}"></button>`).join('')}
+              <button class="btn" type="button" data-action="cancelColor">Cancel</button><button class="btn btn-primary">Apply</button></footer>
+          </form>
           ${segRow('Gradient direction', 'Applies to all gradient backgrounds.', 'home.direction', [['diagonal','Diagonal'],['horizontal','Across'],['vertical','Down']], 'diagonal')}
           ${swRow('Show SAPPION', 'Display the name above the search field.', 'home.brand', true)}
           ${swRow('Keyboard hints', 'Show your assigned shortcuts under the search field.', 'home.grid', true)}
@@ -528,8 +601,7 @@ function renderSettingsPage(id) {
         <div class="group-label">Reading &amp; Pages</div>
         <div class="card">
           ${swRow('Reading mode follows window theme', 'Switch article light/dark automatically with SAPPION.', 'reader.follows', true)}
-)SHTML")
-    + std::string(R"SHTML(          ${selRow('Default page zoom', 'Zoom applied to web pages.', 'pageZoom', [
+          ${selRow('Default page zoom', 'Zoom applied to web pages.', 'pageZoom', [
             ['0.8','80%'],['0.9','90%'],['1','100%'],['1.1','110%'],['1.25','125%'],['1.5','150%']
           ], String(STATE.prefs.pageZoom||1), true)}
           ${swRow('Autofill contact information', 'Suggest names and addresses in normal tabs.', 'passwords.fill', false)}
@@ -584,7 +656,6 @@ function renderSettingsPage(id) {
           ${swRow('Strip click tracking IDs', 'Removes fbclid, gclid, msclkid, ttclid, and utm_* parameters.', 'privacy.clickIDs', true)}
           ${swRow('Send Global Privacy Control (GPC)', 'Signals sites not to sell or share your data.', 'privacy.gpc', true)}
           ${swRow('Upgrade to HTTPS when possible', 'Failed HTTPS upgrades stop without retrying over HTTP.', 'privacy.httpsFirst', true)}
-          ${swRow('Ask before allowing site permissions', 'Prompt for camera, microphone, location, and notifications.', 'notifications.ask', true)}
         </div>
         <div class="group-label">Custom filter rules (Adblock syntax)</div>
         <div class="card">
@@ -598,7 +669,8 @@ function renderSettingsPage(id) {
           </div>
         </div>
         <div class="group-label">Hidden elements (${hiddenHosts.length} site${hiddenHosts.length===1?'':'s'})</div>
-        <div class="card">
+)SHTML")
+    + std::string(R"SHTML(        <div class="card">
           ${hiddenHosts.length === 0 ? `<div class="empty">Nothing hidden yet. Press <span class="kbd">${keyLabel('Ctrl+Shift+H')}</span> on any site to hide banners or clutter.</div>` :
             hiddenHosts.map(h => `<div class="row"><div class="row-info"><div class="row-title">${esc(h)}</div><div class="row-desc">${(STATE.hidden[h]||[]).length} hidden rule(s)</div></div><button class="btn btn-sm btn-danger" data-action="send" data-rpc="clearHidden" data-host="${esc(h)}">Unhide all</button></div>`).join('')}
         </div>
@@ -629,8 +701,31 @@ function renderSettingsPage(id) {
           </div>
         </div>`;
     }
+    case 'notifications': {
+      const rules=STATE.permissions.filter(p=>p.kind==='notifications');
+      return `<div class="page-title">Notifications</div><div class="page-sub">Control which websites can send notifications while SAPPION is running.</div>
+        <div class="card">
+          ${swRow('Pause all website notifications','Silence alerts and permission requests, including allowed sites. Your rules are kept.', 'notifications.paused', false)}
+          ${swRow('Let sites ask to send notifications','When off, new requests are blocked. Saved site rules take priority.', 'notifications.ask', true)}
+          ${actionRow('Windows notification settings','Manage banners, sounds and Do not disturb for this device.', 'Open Windows settings','send','data-rpc="notificationSettings"')}
+        </div>
+        <div class="group-label">Site rules for this profile</div>
+        <div class="card">
+          <form class="row rule-entry" id="notificationRule">
+            <input type="text" aria-label="Website address" placeholder="https://example.com" maxlength="2048" required>
+            <select aria-label="Notification rule"><option value="deny">Block</option><option value="allow">Allow</option><option value="ask">Ask</option></select>
+            <button class="btn btn-primary">Save rule</button>
+          </form>
+          ${rules.length?rules.map(p=>`<div class="row notification-rule">
+            <div class="row-info"><div class="row-title"><bdi>${esc(p.host)}</bdi></div></div>
+            <div class="actions"><select data-change="setPerm" aria-label="Notifications for ${esc(p.host)}" data-host="${esc(p.host)}" data-kind="notifications">
+              ${[['allow','Allow'],['deny','Block'],['ask','Ask']].map(([v,n])=>`<option value="${v}" ${p.decision===v?'selected':''}>${n}</option>`).join('')}
+            </select><button class="btn" data-action="send" data-rpc="resetSitePermission" data-host="${esc(p.host)}" data-kind="notifications">Reset</button></div>
+          </div>`).join(''):'<div class="empty">No site rules yet. Your choices will appear here.</div>'}
+        </div><div class="page-sub" style="margin-top:12px">Rules match the exact site, including the protocol and port. Private tabs do not save decisions.</div>`;
+    }
     case 'permissions': {
-      const perms = STATE.permissions || [];
+      const perms = STATE.permissions.filter(p=>p.kind!=='notifications');
       const httpEx = STATE.httpExceptions || [];
       return `<div class="page-title">Site Permissions</div><div class="page-sub">Rules apply to the exact address, including protocol and port. A bare host uses HTTPS. Private tabs do not save decisions.</div>
         <div class="card">
@@ -668,19 +763,18 @@ function renderSettingsPage(id) {
         <div class="card">
           <div class="row">
             <div class="row-info"><div class="row-title">WebView2 extensions</div>
-)SHTML")
-    + std::string(R"SHTML(              <div class="row-desc">${turningOff ? 'Restart SAPPION to turn off extensions for all profiles.' : pending ? 'Close SAPPION and reopen it to finish enabling extensions.' : active ? 'Select manifest.json in a trusted local folder. Keep that folder in place.' : 'Off by default. Enabling support requires a restart.'}</div>
+              <div class="row-desc">${turningOff ? 'Restart SAPPION to turn off extensions for all profiles.' : pending ? 'Close SAPPION and reopen it to finish enabling extensions.' : active ? 'Select manifest.json in a trusted local folder. Keep that folder in place.' : 'Off by default. Enabling support requires a restart.'}</div>
             </div>
-            ${pending ? '<span class="badge">Restart required</span>' : `<button class="btn" data-action="send" data-rpc="loadExtension">${turningOff ? 'Keep enabled' : active ? 'Load unpacked…' : 'Enable extensions'}</button>`}
-            ${requested ? '<button class="btn btn-sm" data-action="send" data-rpc="disableExtensionSupport">' + (pending ? 'Cancel' : 'Turn off support') + '</button>' : ''}
+            <div class="actions">${pending ? '<span class="badge">Restart required</span>' : `<button class="btn" data-action="send" data-rpc="loadExtension">${turningOff ? 'Keep enabled' : active ? 'Load unpacked…' : 'Enable extensions'}</button>`}
+            ${requested ? '<button class="btn btn-sm" data-action="send" data-rpc="disableExtensionSupport">' + (pending ? 'Cancel' : 'Turn off support') + '</button>' : ''}</div>
           </div>
         </div>
         ${active ? `<div class="group-label">Current profile</div><div class="card">
           ${STATE.extensionError || !installed.length ? `<div class="row"><div class="row-info"><div class="row-desc">${STATE.extensionError ? 'Unable to read extensions for this profile.' : STATE.extensions ? 'No extensions installed.' : 'Checking extensions…'}</div></div><button class="btn btn-sm" data-action="send" data-rpc="listExtensions">Refresh</button></div>` :
           installed.map(e => `<div class="row">
             <div class="row-info"><div class="row-title" style="overflow-wrap:anywhere"><bdi>${esc(e.name)}</bdi></div><div class="row-desc">${e.enabled ? 'Enabled' : 'Disabled'}</div></div>
-            <button class="btn btn-sm" data-action="send" data-rpc="${e.enabled ? 'disableExtension' : 'enableExtension'}" data-id="${esc(e.id)}">${e.enabled ? 'Disable' : 'Enable'}</button>
-            <button class="btn btn-sm btn-danger" data-action="removeExtension" data-id="${esc(e.id)}">${STATE.confirmKey === 'ext:' + e.id ? 'Confirm removal' : 'Remove'}</button>
+            <div class="actions"><button class="btn" data-action="send" data-rpc="${e.enabled ? 'disableExtension' : 'enableExtension'}" data-id="${esc(e.id)}">${e.enabled ? 'Disable' : 'Enable'}</button>
+            <button class="btn btn-sm btn-danger" data-action="removeExtension" data-id="${esc(e.id)}">${STATE.confirmKey === 'ext:' + e.id ? 'Confirm removal' : 'Remove'}</button></div>
           </div>`).join('')}
         </div>` : ''}`;
     }
@@ -713,15 +807,21 @@ function renderSettingsPage(id) {
 
 function renderPasswordsSection() {
   return `<div class="page-title">Passwords</div>
-    <div class="page-sub">Control how SAPPION saves sign-ins on this device.</div>
+    <div class="page-sub">Manage sign-ins for <bdi>${esc(STATE.profileName || 'this profile')}</bdi>. Private tabs never save passwords.</div>
     <div class="card">
-      <div class="profile-card">${ICONS.key}<div><div class="row-title">${esc(STATE.profileName || 'Current profile')}</div><div class="row-desc">Saved passwords stay separate for each profile. Private tabs always have saving turned off.</div></div></div>
-      ${swRow('Offer to save passwords', 'Applies to normal tabs. Turning this off keeps existing passwords.', 'passwords.save', false)}
+      <div class="profile-card">${ICONS.lock}<div class="row-info"><div class="row-title">SAPPION Password Manager</div><div class="row-desc">Verify with Windows Hello to view, add or edit your saved logins.</div></div>
+        <button class="btn btn-primary" data-action="send" data-rpc="openManager">Unlock manager</button></div>
+)SHTML")
+    + std::string(R"SHTML(      ${actionRow('Import passwords','Add logins from a browser CSV file. Existing logins are kept.', 'Import CSV…','send','data-rpc="importLogins"')}
+      ${actionRow('Export passwords','The exported CSV is readable by anyone with the file. Delete it after use.', 'Export CSV…','send','data-rpc="exportLogins"')}
+      ${actionRow('Delete all manager logins','Permanently remove all logins in this profile’s SAPPION manager. Windows passkeys are unaffected.', 'Delete all…','send','data-rpc="eraseLogins"','btn-danger')}
     </div>
-    <div class="group-label">Sign-in options</div>
-    <div class="card">${actionRow('Windows Hello and passkeys',STATE.helloAvailable?'Windows Hello is available on this PC. Supported sites can offer passkey sign-in.':'Check your Windows sign-in options to set up Windows Hello.', 'Open Windows settings', 'send', 'data-rpc="signInOptions"')}</div>
-    <div class="group-label">Saved passwords</div>
-    <div class="card">${actionRow('Remove saved passwords', 'WebView2 keeps individual logins private. Removing all saved passwords for this profile requires confirmation.', 'Remove all…', 'send', 'data-rpc="clearPasswords"', 'btn-danger')}</div>`;
+    <div class="group-label">Website sign-ins</div>
+    <div class="card">
+      ${swRow('Offer to save passwords in WebView2','WebView2 stores automatic saves separately. They cannot be listed or edited in SAPPION Password Manager.', 'passwords.save', false)}
+      ${actionRow('Clear WebView2 passwords','Turning off offers leaves existing automatic sign-ins in place. Verify with Windows to remove them.', 'Clear passwords…','send','data-rpc="clearPasswords"','btn-danger')}
+      ${actionRow('Windows Hello and passkeys',STATE.helloAvailable?'Windows chooses your verification method, such as a PIN or fingerprint.':'Set up Windows Hello to unlock the manager.', 'Open Windows settings', 'send', 'data-rpc="signInOptions"')}
+    </div>`;
 }
 
 function renderBookmarksListHtml() {
@@ -818,8 +918,7 @@ function renderArchive() {
     <div class="list-toolbar"><button class="btn" data-action="send" data-rpc="clearArchive">Clear Archive</button></div>
     <div class="card">${STATE.archive.length===0?`<div class="empty">No archived tabs yet.</div>`:STATE.archive.map(a=>`<div class="item-row">
       <div class="item-meta" data-action="openUrl" data-url="${esc(a.url)}" data-new-tab="1"><div class="item-title">${esc(a.title||a.url)}</div><div class="item-sub">${esc(a.url)}</div></div>
-)SHTML")
-    + std::string(R"SHTML(      <button class="btn btn-sm" data-action="openUrl" data-url="${esc(a.url)}" data-new-tab="1">Restore</button>
+      <button class="btn btn-sm" data-action="openUrl" data-url="${esc(a.url)}" data-new-tab="1">Restore</button>
     </div>`).join('')}</div>`;
 }
 
@@ -899,7 +998,21 @@ document.addEventListener('click', ev => {
   const target = ev.target.closest('[data-action]');
   if (!target) return;
   const act = target.dataset.action;
-  if (act === 'unlink') {
+  if (act === 'pickColor') {
+)SHTML")
+    + std::string(R"SHTML(    if(target.getAttribute('aria-expanded')==='true') {renderView();return;}
+    const editor=document.getElementById('colorEditor');
+    document.querySelectorAll('.color-stop').forEach(b=>b.setAttribute('aria-expanded',String(b===target)));
+    editor.dataset.key=target.dataset.key;
+    editor.querySelector('strong').textContent=target.textContent.trim()+' color';
+    editor.hidden=false;
+    paintColor(editor,target.dataset.color);
+    editor.scrollIntoView({block:'nearest'});
+  } else if (act === 'sampleColor') {
+    paintColor(target.form,target.dataset.color);
+  } else if (act === 'cancelColor') {
+    renderView();
+  } else if (act === 'unlink') {
     setPref('home.links',STATE.prefs['home.links'].filter((l,i)=>i!==Number(target.dataset.index)));
   } else if (act === 'restoreKey') {
     const original=target.dataset.original;
@@ -988,6 +1101,20 @@ document.addEventListener('click', ev => {
 });
 
 document.addEventListener('submit', ev=>{
+  if(ev.target.id==='notificationRule'){
+    ev.preventDefault();
+    const [site,choice]=ev.target.elements;
+    if(site.value.trim()) send('setSitePermission',{host:site.value.trim(),kind:'notifications',decision:choice.value});
+    return;
+  }
+  if (ev.target.id==='colorEditor') {
+    ev.preventDefault();
+    const hex=ev.target.querySelector('.hex').value.toLowerCase();
+    if(!/^#[a-f\d]{6}$/.test(hex)) return;
+    setPref(ev.target.dataset.key,hex);
+    if(STATE.prefs['home.theme']!=='custom') setPref('home.theme','custom');
+    return;
+  }
   if (!ev.target.matches('form.links')) return;
   ev.preventDefault();
   const [label,field]=ev.target.querySelectorAll('input'), name=label.value.trim();
@@ -1013,10 +1140,7 @@ document.addEventListener('change', ev => {
     STATE.clearFlags[el.dataset.clearFlag] = Boolean(el.checked);
     return;
   }
-  if (el.dataset.change === 'color') {
-    setPref(el.dataset.key,el.value);
-    if (STATE.prefs['home.theme']!=='custom') setPref('home.theme','custom');
-  } else if (el.dataset.change === 'shortcut') {
+  if (el.dataset.change === 'shortcut') {
     send('bindShortcut',{original:el.dataset.original,key:el.value});
   } else if (el.dataset.action === 'setPrefSel') {
     const v = el.dataset.num === '1' ? Number(el.value) : el.value;
@@ -1033,6 +1157,14 @@ document.addEventListener('change', ev => {
 // Focus-preserving live search (P1 BUG-28: NEVER rebuilds the focused <input>!)
 document.addEventListener('input', ev => {
   const el = ev.target;
+  if (el.form?.id==='colorEditor') {
+    if(el.classList.contains('hex')) paintColor(el.form,el.value);
+    else if(el.validity.valid){
+      const v=[...el.form.querySelectorAll('[type=range]')].map(c=>Number(c.dataset.channel===el.dataset.channel?el.value:c.value));
+      paintColor(el.form,'#'+v.map(n=>n.toString(16).padStart(2,'0')).join(''));
+    }
+    return;
+  }
   if (el.dataset.input === 'search') {
     STATE.query = el.value;
     renderView();
@@ -1083,8 +1215,7 @@ window.chrome?.webview?.addEventListener('message', event => {
   if (data.permissions) STATE.permissions = data.permissions;
   if (data.httpExceptions) STATE.httpExceptions = data.httpExceptions;
   if (typeof data.extensionActive === 'boolean') STATE.extensionActive = data.extensionActive;
-)SHTML")
-    + std::string(R"SHTML(  if (typeof data.extensionRequested === 'boolean') STATE.extensionRequested = data.extensionRequested;
+  if (typeof data.extensionRequested === 'boolean') STATE.extensionRequested = data.extensionRequested;
   if (Array.isArray(data.extensions)) {
     STATE.extensions = data.extensions;
     STATE.extensionError = !!data.extensionError;

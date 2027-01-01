@@ -342,6 +342,7 @@ struct Tab {
     std::wstring title;
     // Per-tab, in-memory drafts. Never serialize typed but unsubmitted text.
     std::wstring centerDraft, addressDraft;
+    std::set<std::wstring> privateNotices;
     std::wstring findTerm;
     std::wstring internalRoute = L"settings";
     std::wstring internalPage = L"general";
@@ -2565,12 +2566,14 @@ static void HydrateInternalTab(Tab* t, const std::wstring& toastMsg) {
         for (const auto& s : g_spaces.spaces) spArr.arr.push_back(s.toJson());
         d.obj["spaces"] = std::move(spArr);
     }
-    if (settings && page == L"permissions") {
+    if (settings && (page == L"permissions" || page == L"notifications")) {
         search::Json permArr = search::Json::makeArr();
-        for (const auto& rec : g_permissions.listAll()) permArr.arr.push_back(rec.toJson());
+        for (const auto& rec : g_permissions.listAll())
+            if ((rec.kind == search::PermissionKind::Notifications) == (page == L"notifications"))
+                permArr.arr.push_back(rec.toJson());
         d.obj["permissions"] = std::move(permArr);
         search::Json httpArr = search::Json::makeArr();
-        for (const auto& h : g_permissions.listHttpAllowedHosts()) httpArr.arr.push_back(search::Json::makeWStr(h));
+        if (page == L"permissions") for (const auto& h : g_permissions.listHttpAllowedHosts()) httpArr.arr.push_back(search::Json::makeWStr(h));
         d.obj["httpExceptions"] = std::move(httpArr);
     }
     if (route == L"archive") {
@@ -2659,7 +2662,7 @@ static void HandleInternalMessage(Tab* t, ICoreWebView2WebMessageReceivedEventAr
             L"bookmarks", L"history", L"downloads", L"archive", L"import"};
         static const std::set<std::wstring> sections{
             L"whatsNew", L"general", L"appearance", L"themes", L"tabs", L"performance",
-            L"browsing", L"spaces", L"profiles", L"passwords", L"privacy", L"permissions",
+            L"browsing", L"spaces", L"profiles", L"passwords", L"privacy", L"permissions", L"notifications",
             L"extensions", L"keyboard", L"about"};
         if (route == L"settings") {
             if (!sections.contains(page)) return;
@@ -2711,6 +2714,8 @@ static void HandleInternalMessage(Tab* t, ICoreWebView2WebMessageReceivedEventAr
                 return;
             }
             SavePrefs();
+            if (key == "notifications.paused" && g_prefs.notificationsPaused &&
+                g_pendingPerm && g_pendingPerm->kind == search::PermissionKind::Notifications) CancelPermissionPrompt();
             if (key == "downloads.maxConnections" && g_downloadManager)
                 g_downloadManager->setMaxConnections(g_prefs.downloadMaxConnections);
             if (key == "history.cap")
@@ -2842,6 +2847,9 @@ static void HandleInternalMessage(Tab* t, ICoreWebView2WebMessageReceivedEventAr
         SaveProfiles();
         SyncChromeAndLayout();
         RefreshVisibleInternalTabs();
+    } else if (type == "notificationSettings") {
+        if (!g_bench && t == ActiveTab() && t->internalRoute == L"settings" && t->internalPage == L"notifications")
+            ShellExecuteW(g_hwnd,L"open",L"ms-settings:notifications",nullptr,nullptr,SW_SHOWNORMAL);
     } else if (type == "setSitePermission") {
         auto kindOpt = search::ParsePermissionKindKey(msg.getStr("kind"));
         if (kindOpt) {
@@ -2862,7 +2870,9 @@ static void HandleInternalMessage(Tab* t, ICoreWebView2WebMessageReceivedEventAr
             HydrateInternalTab(t, L"Permission reset");
         }
     } else if (type == "clearSitePermissions") {
-        g_permissions.clearAll();
+        for (const auto& rec : g_permissions.listAll())
+            if (rec.kind != search::PermissionKind::Notifications) g_permissions.reset(rec.host,rec.kind);
+        g_permissions.clearHttpExceptions();
         SavePermissions();
         HydrateInternalTab(t, L"Site permissions cleared");
     } else if (type == "removeHttpException") {
@@ -3462,6 +3472,27 @@ static void AttachHandlers(Tab* t) {
             }).Get(), &token);
     }
 
+    // Suppress delivery as well as prompts, even when the runtime has a prior grant.
+    ComPtr<ICoreWebView2_24> notify;
+    if (SUCCEEDED(wv->QueryInterface(IID_PPV_ARGS(&notify)))) {
+        notify->add_NotificationReceived(Callback<ICoreWebView2NotificationReceivedEventHandler>(
+            [id](ICoreWebView2*, ICoreWebView2NotificationReceivedEventArgs* args) -> HRESULT {
+                auto* owner = FindTab(id);
+                PWSTR sender = nullptr;
+                args->get_SenderOrigin(&sender);
+                auto origin = search::perm_detail::NormalizeOrigin(sender ? sender : L"");
+                CoTaskMemFree(sender);
+                const bool allowed = owner && !owner->isInternal && !g_bench && !g_prefs.notificationsPaused &&
+                    !origin.empty() && (owner->isPrivate ? owner->privateNotices.contains(origin) :
+                    g_permissions.get(origin,search::PermissionKind::Notifications) == search::PermissionDecision::Allow);
+                if (!allowed) {
+                    args->put_Handled(TRUE);
+                    ComPtr<ICoreWebView2Notification> notice;
+                    if (SUCCEEDED(args->get_Notification(&notice)) && notice) notice->ReportClosed();
+                }
+                return S_OK;
+            }).Get(), &token);
+    }
     // Real PermissionRequested backed by PermissionStore + native PermPromptView
     wv->add_PermissionRequested(Callback<ICoreWebView2PermissionRequestedEventHandler>(
         [id](ICoreWebView2*, ICoreWebView2PermissionRequestedEventArgs* args) -> HRESULT {
@@ -3484,6 +3515,7 @@ static void AttachHandlers(Tab* t) {
             CoTaskMemFree(raw);
             args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
             if (origin.empty()) return S_OK;
+            if (*kindOpt == search::PermissionKind::Notifications && g_prefs.notificationsPaused) return S_OK;
             auto fallback = (*kindOpt == search::PermissionKind::Notifications && !g_prefs.notificationsAsk)
                 ? search::PermissionDecision::Deny : search::PermissionDecision::Ask;
             const auto saved = tab->isPrivate ? fallback : g_permissions.get(origin, *kindOpt, fallback);
@@ -5235,6 +5267,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (owner && owner->id == pp.tabId && hit.kind != HK::PermDismiss) {
                     const auto decision = hit.kind == HK::PermAllow
                         ? search::PermissionDecision::Allow : search::PermissionDecision::Deny;
+                    if (owner->isPrivate && pp.kind == search::PermissionKind::Notifications) {
+                        if (decision == search::PermissionDecision::Allow) owner->privateNotices.insert(pp.host);
+                        else owner->privateNotices.erase(pp.host);
+                    }
                     if (!owner->isPrivate && g_permissions.set(pp.host, pp.kind, decision)) SavePermissions();
                     pp.args->put_State(search::PermissionDecisionToWebView2State(decision));
                 }
