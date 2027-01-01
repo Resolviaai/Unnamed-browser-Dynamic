@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SAPPION for macOS, Windows &amp; Linux</title>
-<meta name="description" content="SAPPION for macOS, Windows and Linux. Native engines, speed and low memory first, no telemetry. Build from source today; downloads appear here when a release is published.">
+<meta name="description" content="SAPPION for macOS, Windows and Linux. Native engines, speed and low memory first, no telemetry. Try the Ubuntu 24.04 x64 preview or build from source.">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0e1013">
 <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f7f9">
@@ -38,22 +38,22 @@
 
 <main id="main" tabindex="-1">
   <section class="hero wrap" id="top" aria-labelledby="page-title">
-    <p class="pill"><span class="dot" aria-hidden="true"></span><span id="meta-version">v1.0.31 · Experimental · 233c70e</span></p>
+    <p class="pill"><span class="dot" aria-hidden="true"></span><span id="meta-version">v1.0.32-linux.1 · Prerelease · 439bddb</span></p>
     <h1 id="page-title">The quiet browser for every desktop.</h1>
     <p class="lead">SAPPION for macOS, Windows and Linux. It runs on the web engine each system already ships, keeps memory and CPU low, and sends no telemetry — just the page.</p>
     <div class="hero-actions">
       <a id="primary-cta" class="btn primary" href="#download"><span id="primary-cta-label">Choose your system</span><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 5v14M19 12l-7 7-7-7"></path></svg></a>
       <a class="btn ghost" href="https://github.com/Resolviaai/Unnamed-browser-Dynamic" target="_blank" rel="noopener noreferrer">View on GitHub</a>
     </div>
-    <p class="hero-note" id="detected-note">Binaries are published on GitHub Releases when available. Until then, every card below gives you a copyable build command.</p>
+    <p class="hero-note" id="detected-note">Download the Ubuntu 24.04 x64 preview or build from source.</p>
   </section>
 
   <section id="download" class="section wrap" aria-labelledby="download-h">
     <div class="section-head">
       <p class="eyebrow">Download &amp; build</p>
       <h2 id="download-h">Get it for your system</h2>
-      <p>When a tagged release publishes a binary, its download link and SHA-256 checksum appear on the card automatically. Until then, build from source — there are no placeholder links here. <a id="releases-link" href="https://github.com/Resolviaai/Unnamed-browser-Dynamic/releases" target="_blank" rel="noopener noreferrer">All releases</a></p>
-      <p class="meta-line" id="meta-updated">Release metadata is refreshed by the Pages workflow on every push to main.</p>
+      <p>The Linux preview includes a Debian package and a SHA-256 checksum. For Windows and macOS, use the build instructions. <a id="releases-link" href="https://github.com/Resolviaai/Unnamed-browser-Dynamic/releases" target="_blank" rel="noopener noreferrer">All releases</a></p>
+      <p class="meta-line" id="meta-updated">Linux preview published 2027-01-01.</p>
     </div>
 
     <div class="card-grid">
@@ -92,18 +92,19 @@
       <article class="card os-card" id="download-linux" data-os="linux">
         <div class="card-top">
           <h3>Linux x64</h3>
-          <span class="badge" data-badge>Prototype</span>
+          <span class="badge" data-badge>Prerelease</span>
         </div>
         <p class="os-badge" data-os-badge hidden>For your device</p>
         <p class="engine">C++20 · GTK4 · WebKitGTK 6.0</p>
-        <p class="card-body" data-note>A GTK4 prototype on your distro&rsquo;s WebKitGTK: separate in-memory session per window, HTTPS-only navigation. Downloads, pop-ups and web permissions are denied for now — not yet a daily driver.</p>
-        <a class="btn secondary block" data-download href="#build-linux">Build instructions</a>
+        <p class="card-body" data-note>Ubuntu 24.04 on x86-64. Idle tabs can release memory after ten minutes. Sessions clear when the window closes. Downloads, pop-ups and web permissions are blocked in this preview.</p>
+        <a class="btn primary block" data-download href="https://github.com/Resolviaai/Unnamed-browser-Dynamic/releases/download/v1.0.32-linux.1/sappion-1.0.32-linux.1-x86_64.deb">Download for Ubuntu 24.04 x64</a>
         <div class="cmd">
           <div class="cmd-head"><span>Build command</span><button class="copy-btn" type="button" data-copy="cmd-linux-card" aria-label="Copy the Linux build commands">Copy</button></div>
           <pre id="cmd-linux-card"><code>cmake -S linux -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/linux --parallel 2</code></pre>
         </div>
-        <p class="sha" data-sha hidden></p>
+        <p class="sha" data-sha>SHA-256 3de34d85e0b3940e22d97150c87f5bbc2bdbbbd3344f6acb94de9ecc4a4c3429</p>
+        <a href="https://github.com/Resolviaai/Unnamed-browser-Dynamic/releases/download/v1.0.32-linux.1/sappion-1.0.32-linux.1-x86_64.deb.sha256">Download checksum</a>
       </article>
     </div>
   </section>
@@ -176,7 +177,7 @@ ctest --test-dir build/linux --output-on-failure
     <div class="faq-list">
       <details>
         <summary>Can I just download it?</summary>
-        <p>When a release is tagged on GitHub, its binary, download link and SHA-256 checksum appear on the cards above automatically. Until then the honest option is building from source, so that is what the buttons offer — no placeholder download links.</p>
+        <p>Yes, for Ubuntu 24.04 x64. Download both files from the Linux card, then follow the <a href="https://github.com/Resolviaai/Unnamed-browser-Dynamic/releases/tag/v1.0.32-linux.1">verification and installation steps</a>. Other builds are available from source.</p>
       </details>
       <details>
         <summary>What is different on each system?</summary>

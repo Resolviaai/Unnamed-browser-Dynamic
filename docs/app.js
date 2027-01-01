@@ -95,7 +95,7 @@
     var cta = $("#primary-cta"), label = $("#primary-cta-label"), note = $("#detected-note");
     if (cta) cta.setAttribute("href", "#download-" + detectedOS);
     if (label) label.textContent = "Get it for " + OS_LABELS[detectedOS];
-    if (note) note.textContent = "Detected " + OS_LABELS[detectedOS] + " — its card is highlighted below. Binaries appear there when a release is published.";
+    if (note) note.textContent = "Detected " + OS_LABELS[detectedOS] + " — its card is highlighted below.";
   }
   highlightOS();
 
@@ -119,7 +119,7 @@
     var updatedEl = $("#meta-updated");
     if (updatedEl && meta.updatedAt) {
       var d = new Date(meta.updatedAt);
-      if (!isNaN(d.getTime())) updatedEl.textContent = "Release metadata updated " + d.toISOString().slice(0, 10) + " by the Pages workflow.";
+      if (!isNaN(d.getTime())) updatedEl.textContent = "Release metadata updated " + d.toISOString().slice(0, 10) + ".";
     }
     var releaseUrl = safeHttps(meta.releaseUrl);
     var releasesLink = $("#releases-link");
@@ -140,7 +140,7 @@
           btn.className = "btn primary block";
         }
         var badge = $("[data-badge]", card);
-        if (badge) badge.textContent = "Download available";
+        if (badge) badge.textContent = data.status === "prerelease" ? "Prerelease" : "Download available";
         var sha = $("[data-sha]", card);
         if (sha && typeof data.sha256 === "string" && /^[a-f0-9]{64}$/i.test(data.sha256)) {
           sha.hidden = false;
@@ -154,6 +154,9 @@
       var ctaLabel = $("#primary-cta-label");
       var cta = $("#primary-cta");
       if (url2 && cta && ctaLabel) {
+        var note = $("#detected-note");
+        if (note && platforms[detectedOS].status === "prerelease")
+          note.textContent = "Experimental build. Check compatibility and verify the checksum before installing.";
         cta.setAttribute("href", url2);
         ctaLabel.textContent = "Download for " + (platforms[detectedOS].label || OS_LABELS[detectedOS]);
       }

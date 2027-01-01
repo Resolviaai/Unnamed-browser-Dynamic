@@ -1,17 +1,17 @@
 {
   "name": "SAPPION",
-  "version": "1.0.31",
-  "channel": "experimental",
-  "commit": "233c70e",
-  "updatedAt": "2026-12-31T12:05:40Z",
+  "version": "1.0.32-linux.1",
+  "channel": "prerelease",
+  "commit": "439bddb",
+  "updatedAt": "2027-01-01T14:05:52Z",
   "repository": "https://github.com/Resolviaai/Unnamed-browser-Dynamic",
-  "visibility": "private",
-  "releaseTag": null,
-  "releaseUrl": "https://github.com/Resolviaai/Unnamed-browser-Dynamic/releases",
+  "visibility": "public",
+  "releaseTag": "v1.0.32-linux.1",
+  "releaseUrl": "https://github.com/Resolviaai/Unnamed-browser-Dynamic/releases/tag/v1.0.32-linux.1",
   "ci": {
     "linuxStatus": "passing",
-    "linuxRunUrl": "https://github.com/Resolviaai/Unnamed-browser-Dynamic/actions/runs/52961471436",
-    "windowsStatus": "sdk-required"
+    "linuxRunUrl": "https://github.com/Resolviaai/Unnamed-browser-Dynamic/actions/runs/53149134096",
+    "windowsStatus": "tested-locally"
   },
   "platforms": {
     "windows": {
@@ -20,15 +20,15 @@
       "status": "source-only",
       "downloadUrl": null,
       "sha256": null,
-      "note": "Hardened source committed. Release binary requires WebView2 SDK 1.0.4443.33 and MSVC build."
+      "note": "Build with MSVC and WebView2 SDK 1.0.4443.33. The Windows build is available from source."
     },
     "linux": {
-      "label": "Linux x64",
+      "label": "Ubuntu 24.04 x64",
       "engine": "C++20 · GTK4 · WebKitGTK 6.0",
-      "status": "ci-verified",
-      "downloadUrl": null,
-      "sha256": null,
-      "note": "Sandboxed Ubuntu 24.04 build and smoke test passing in CI. Build from source or download release artifact once tagged."
+      "status": "prerelease",
+      "downloadUrl": "https://github.com/Resolviaai/Unnamed-browser-Dynamic/releases/download/v1.0.32-linux.1/sappion-1.0.32-linux.1-x86_64.deb",
+      "sha256": "3de34d85e0b3940e22d97150c87f5bbc2bdbbbd3344f6acb94de9ecc4a4c3429",
+      "note": "Ubuntu 24.04 on x86-64. Idle tabs can release memory after ten minutes. Sessions clear when the window closes. Downloads, pop-ups and web permissions are blocked in this preview."
     },
     "macos": {
       "label": "macOS 14+",
