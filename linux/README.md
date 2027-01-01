@@ -53,6 +53,10 @@ For a per-user desktop install, run `cmake --install build/linux --prefix "$HOME
 
 Ctrl+L focuses the address field. Ctrl+T creates a tab. Ctrl+W closes one. Ctrl+Tab switches tabs. Ctrl+Shift+N opens a separate private window. Alt+Left and Alt+Right navigate. Ctrl+R reloads. The toolbar stops a pending load. The launcher accepts one HTTPS URL. A submitted plain search goes to Google. No keystroke suggestions are sent.
 
+### Memory
+
+Each tab keeps its own WebKit web process (`WebKitWebProcess`), which commonly holds 150-250 MB for a busy page - the browser process itself only accounts for a few tens of MB. A background tab's web process is terminated after ten idle minutes; the tab reloads automatically when you switch back to it. If tabs still grow large on a specific site, close the tab or the window to release that memory.
+
 ### Content filters
 
 Open **Content filters** in the toolbar. Paste up to 64 comma-separated exact ASCII hostnames, for example `ads.example.org, metrics.example.org`, then choose **Apply**. Reload existing pages. Apply an empty list and reload to turn filtering off. Each window has an independent list.

@@ -12,6 +12,11 @@ using dynamic_browser::allow_navigation;
 namespace tokens = dynamic_browser::tokens;
 constexpr auto app_id = "org.dynamicbrowser.Browser";
 constexpr auto name = "SAPPION";
+// Background tabs keep a full WebKit web process (often 150-250 MB each).
+// After this idle time their processes are terminated and the tab reloads
+// on next visit - the main fix for runaway RSS with several tabs open.
+constexpr auto idle_sleep_seconds = gint64{600};
+constexpr auto sleep_sweep_interval_seconds = guint{60};
 struct Browser {
     GtkApplication* app{};
     GtkWindow* window{};
@@ -21,6 +26,8 @@ struct Browser {
     dynamic_browser::ContentFilter filters;
     GtkWidget* filter_menu{};
     bool isolated{};
+    Page* current_page{};
+    guint sleep_timer{};
     ~Browser() { g_clear_object(&session); }
 };
 struct Page {
@@ -28,6 +35,8 @@ struct Page {
     GtkWidget *root{}, *entry{}, *title{}, *icon{};
     WebKitWebView* web{};
     std::string error;
+    gint64 last_active_sec{};
+    bool sleeping{};
     // Async WebKit events may outlive the removed notebook entry.
     ~Page() {
         if (web) {
@@ -138,7 +147,7 @@ void activate_view(Page* p) {
     g_signal_connect(web,"load-changed",G_CALLBACK(load_changed),p);
     g_signal_connect(web,"load-failed",G_CALLBACK(failed),p);
     g_signal_connect(web,"web-process-terminated",G_CALLBACK(+[](WebKitWebView*, WebKitWebProcessTerminationReason, Page* page) {
-        note(page,"This page stopped unexpectedly. Reload to try again.");
+        if (!page->sleeping) note(page,"This page stopped unexpectedly. Reload to try again.");
         refresh(page);
     }),p);
     for (auto signal : {"notify::title","notify::favicon","notify::uri","notify::is-loading"})
@@ -222,15 +231,41 @@ void add_tab(Browser* b, const std::string& uri) {
     const int idx = gtk_notebook_append_page(b->book,p->root,tab);
     gtk_notebook_set_tab_reorderable(b->book,p->root,TRUE);
     gtk_notebook_set_current_page(b->book,idx);
+    b->current_page = p; // add_tab always selects the new page
+    p->last_active_sec = g_get_real_time() / G_USEC_PER_SEC;
     if (!uri.empty()) navigate(p,uri);
     else gtk_widget_grab_focus(p->entry);
     refresh(p,true);
 }
-void switched(GtkNotebook*, GtkWidget* page, guint, Browser*) {
+void switched(GtkNotebook*, GtkWidget* page, guint, Browser* b) {
+    const auto now = g_get_real_time() / G_USEC_PER_SEC;
+    if (b->current_page && b->current_page != page_of(page)) b->current_page->last_active_sec = now;
     if (auto p = page_of(page)) {
+        if (p->sleeping && p->web) {
+            // Deliberate sleep termination: respawn the web process on focus.
+            p->sleeping = false;
+            if (const char* uri = webkit_web_view_get_uri(p->web); uri && *uri)
+                webkit_web_view_load_uri(p->web,uri);
+        }
+        p->last_active_sec = now;
+        b->current_page = p;
         refresh(p,true);
         gtk_widget_grab_focus(p->web ? GTK_WIDGET(p->web) : p->entry);
     }
+}
+// Terminate idle background web processes; the tab reloads on next switch.
+gboolean sleep_sweep(gpointer data) {
+    auto b = static_cast<Browser*>(data);
+    const auto now = g_get_real_time() / G_USEC_PER_SEC;
+    const int n = gtk_notebook_get_n_pages(b->book);
+    for (int i = 0; i < n; ++i) {
+        auto p = page_of(gtk_notebook_get_nth_page(b->book,i));
+        if (!p || !p->web || p->sleeping || p == b->current_page) continue;
+        if (now - p->last_active_sec < idle_sleep_seconds) continue;
+        p->sleeping = true;
+        webkit_web_view_try_terminate_web_process(p->web);
+    }
+    return G_SOURCE_CONTINUE;
 }
 void back(GtkButton*,Browser* b) { if (auto p=current(b); p && p->web) webkit_web_view_go_back(p->web); }
 void forward(GtkButton*,Browser* b) { if (auto p=current(b); p && p->web) webkit_web_view_go_forward(p->web); }
@@ -302,6 +337,11 @@ Browser* create_window(GtkApplication* app, bool isolated, const std::string& ur
     gtk_widget_set_vexpand(GTK_WIDGET(b->book),TRUE);
     g_signal_connect_after(b->book,"switch-page",G_CALLBACK(switched),b);
     gtk_box_append(GTK_BOX(column),GTK_WIDGET(b->book));
+    b->sleep_timer = g_timeout_add_seconds(sleep_sweep_interval_seconds,G_SOURCE_FUNC(sleep_sweep),b);
+    g_signal_connect(b->window,"destroy",G_CALLBACK(+[](GtkWindow*, gpointer data){
+        auto bb = static_cast<Browser*>(data);
+        if (bb->sleep_timer) { g_source_remove(bb->sleep_timer); bb->sleep_timer = 0; }
+    }),b);
     auto controller = gtk_event_controller_key_new();
     gtk_event_controller_set_propagation_phase(controller,GTK_PHASE_CAPTURE);
     g_signal_connect(controller,"key-pressed",G_CALLBACK(keys),b);
