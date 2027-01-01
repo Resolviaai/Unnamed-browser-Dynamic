@@ -1,4 +1,4 @@
-// Search for Windows — Production native C++20 / Direct2D / DirectWrite / WebView2 browser.
+// SAPPION for Windows — Production native C++20 / Direct2D / DirectWrite / WebView2 browser.
 // Integrates: multi-profile shared WebView2 env, collapsible Tab Groups, fast segmented WinHTTP
 // DownloadManager, adaptive 5-state TabLifecycleManager, profile-managed sign-in preferences,
 // PSL-aware Shield + offline phishing/homograph guard, HTTPS-first without automatic downgrade,
@@ -16,6 +16,8 @@
 #include <shlwapi.h>
 #include <webauthn.h>
 #include <psapi.h>
+#include <sapi.h>
+#pragma comment(lib, "sapi.lib")
 #include <tlhelp32.h>
 #include <d2d1.h>
 #include <dwrite.h>
@@ -95,6 +97,8 @@ enum {
     kTimerBenchHold = 2,
     kTimerToastClear = 3,
     kTimerSessionSave = 4,
+    kTimerHover = 7,
+    kTimerVoice = 8,
     kTimerPickerPoll = 5,
     kTimerLifecycleSweep = 6,
     kTimerAnim = 0x5E4C,
@@ -106,74 +110,11 @@ enum {
     WM_APP_PIPE_URL = WM_APP + 3,
     WM_APP_INTERNAL_REFRESH = WM_APP + 4,
     WM_APP_EXT_LOADED = WM_APP + 5,
+    WM_APP_CLEAR_PASSWORDS = WM_APP + 6,
+    WM_APP_VOICE = WM_APP + 7,
 };
 
-enum {
-    CMD_BACK = 2000,
-    CMD_FWD = 2001,
-    CMD_RELOAD = 2002,
-    CMD_NEW_TAB = 2020,
-    CMD_NEW_PRIVATE = 2021,
-    CMD_CLOSE_TAB = 2022,
-    CMD_FOCUS_ADDR = 2023,
-    CMD_FIND = 2024,
-    CMD_NEXT_TAB = 2025,
-    CMD_PREV_TAB = 2026,
-    CMD_REOPEN_TAB = 2030,
-    CMD_BOOKMARK_PAGE = 2031,
-    CMD_TOGGLE_SIDEBAR_FOLD = 2032,
-    CMD_TOGGLE_LAYOUT = 2033,
-    CMD_READER = 2034,
-    CMD_PIP = 2035,
-    CMD_HIDE_ELEMENT = 2036,
-    CMD_MANAGE_HIDDEN = 2037,
-    CMD_SETTINGS = 2038,
-    CMD_HISTORY = 2039,
-    CMD_BOOKMARKS = 2040,
-    CMD_DOWNLOADS = 2041,
-    CMD_PASSWORDS = 2042,
-    CMD_IMPORT = 2043,
-    CMD_ARCHIVE = 2044,
-    CMD_DUPLICATE_TAB = 2045,
-    CMD_COPY_URL = 2046,
-    CMD_PASTE_GO = 2047,
-    CMD_SPLIT_TOGGLE = 2048,
-    CMD_FULLSCREEN = 2049,
-    CMD_DEVTOOLS = 2050,
-    CMD_QUICK_SWITCHER = 2051,
-    CMD_HELLO_TEST = 2052,
-    CMD_TOGGLE_PASSWORD_SAVE = 2053,
-    CMD_PIN_ACTIVE = 2054,
-    CMD_MUTE_ACTIVE = 2055,
-    CMD_TOGGLE_SHIELD_SITE = 2056,
-    CMD_ZOOM_IN = 2057,
-    CMD_ZOOM_OUT = 2058,
-    CMD_ZOOM_RESET = 2059,
-    CMD_TOGGLE_DUSK = 2060,
-    CMD_TOGGLE_BM_BAR = 2061,
-    CMD_CAPTURE_SCREENSHOT = 2062,
-    CMD_EXTENSIONS = 2063,
-    CMD_PDF_PRINT = 2066,
-    CMD_PDF_SAVE = 2067,
-    CMD_NEW_GROUP = 2068,
-    CMD_PROFILES_SETTINGS = 2069,
-    // Popup-only dynamic command ranges
-    CMD_POPUP_TAB_PIN = 3100,
-    CMD_POPUP_TAB_DUP = 3101,
-    CMD_POPUP_TAB_SPLIT = 3102,
-    CMD_POPUP_TAB_MUTE = 3103,
-    CMD_POPUP_TAB_CLOSE = 3104,
-    CMD_POPUP_TAB_CLOSE_OTHERS = 3105,
-    CMD_POPUP_TAB_NEW_GROUP = 3106,
-    CMD_POPUP_TAB_UNGROUP = 3107,
-    CMD_POPUP_TAB_ASSIGN_GROUP_BASE = 3200, // ..3299
-    CMD_POPUP_GRP_NEW_TAB = 3300,
-    CMD_POPUP_GRP_RENAME = 3301,
-    CMD_POPUP_GRP_UNGROUP = 3302,
-    CMD_POPUP_GRP_CLOSE = 3303,
-    CMD_POPUP_GRP_COLOUR_BASE = 3310, // ..3315
-    CMD_POPUP_PROFILE_BASE = 3400,    // ..3499
-};
+
 
 // ------------------------------------------------------------------ Helpers
 static fs::path AppDataDir() {
@@ -202,11 +143,11 @@ static fs::path DefaultDownloadsDir() {
 static fs::path DefaultScreenshotsDir() {
     PWSTR buf = nullptr;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Pictures, 0, nullptr, &buf)) && buf) {
-        fs::path p = fs::path(buf) / L"Search Screenshots";
+        fs::path p = fs::path(buf) / L"SAPPION Screenshots";
         CoTaskMemFree(buf);
         return p;
     }
-    return DefaultDownloadsDir() / L"Search Screenshots";
+    return DefaultDownloadsDir() / L"SAPPION Screenshots";
 }
 
 static std::wstring TakeCoMemStr(PWSTR p) {
@@ -288,6 +229,12 @@ static search::TabLifecycleManager g_lifecycle;
 static std::unique_ptr<search::AsyncWriter> g_asyncWriter;
 static std::unique_ptr<search::DownloadManager> g_downloadManager;
 static std::vector<search::DownloadEntry> g_fallbackDownloads;
+// The preview only includes normal transfers begun in the current profile.
+struct RecentOwner { std::wstring profile; int64_t created; };
+static std::map<int64_t, RecentOwner> g_recentOwners;
+static void TrackRecent(int64_t id, bool isPrivate) {
+    if (id > 0 && !isPrivate) g_recentOwners[id] = {g_profiles.activeProfileId, search::NowEpoch()};
+}
 static int64_t g_nextFallbackDownloadId = kFallbackDownloadIdBase;
 static std::vector<search::ArchiveEntry> g_archive;
 
@@ -352,6 +299,9 @@ struct Tab {
     unsigned webDownloads = 0;
     std::optional<bool> visible;
     std::optional<RECT> lastBounds;
+    HWND pageContainer = nullptr;
+    int clipRadius = -1;
+    ~Tab() { if (pageContainer) DestroyWindow(pageContainer); }
     bool discarded = false;
     bool muted = false;
     bool playingAudio = false;
@@ -390,6 +340,8 @@ struct Tab {
     std::wstring groupId;
     std::wstring url = L"about:blank";
     std::wstring title;
+    // Per-tab, in-memory drafts. Never serialize typed but unsubmitted text.
+    std::wstring centerDraft, addressDraft;
     std::wstring findTerm;
     std::wstring internalRoute = L"settings";
     std::wstring internalPage = L"general";
@@ -411,7 +363,7 @@ static HBRUSH g_editBrush = nullptr;
 static HBRUSH g_findBrush = nullptr;
 static HFONT g_editFont = nullptr;
 static UINT g_dpi = 96;
-static int Px(float dip) { return MulDiv((int)std::lround(dip), (int)g_dpi, 96); }
+static int Px(float dip) { return (int)std::lround(dip * (float)g_dpi / 96.0f); }
 static float ToDip(int px) { return (float)px * 96.0f / (float)g_dpi; }
 
 static search_ui::Theme g_theme;
@@ -435,6 +387,9 @@ static bool g_draggingThumb = false;
 static float g_dragThumbOffset = 0.0f;
 static bool g_sessionSavePending = false;
 static bool g_addrEditing = false;
+static bool g_centerEditing = false;
+static bool g_settingEditorText = false;
+static D2D1_RECT_F g_suggestionAnchor{};
 static bool g_suppressAddrKillFocus = false;
 static bool g_lifecycleSweepArmed = false;
 
@@ -445,6 +400,12 @@ static bool g_envExtensionsActive = false;
 
 // Bench state
 static bool g_bench = false;
+#if defined(SEARCH_BENCH)
+static bool g_checkChrome = false;
+static bool g_testInput = false;
+#else
+static constexpr bool g_testInput = false;
+#endif
 static std::wstring g_benchUrl;
 static std::string g_benchOutPrefix;
 static bool g_benchPrivate = false;
@@ -709,7 +670,7 @@ static void RefreshTheme() {
     if (g_hwnd) {
         BOOL dwmDark = dark;
         DwmSetWindowAttribute(g_hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dwmDark, sizeof(dwmDark));
-        DWORD cornerPref = 2; // DWMWCP_ROUND
+        DWORD cornerPref = IsZoomed(g_hwnd) ? 1 : 2;
         DwmSetWindowAttribute(g_hwnd, 33 /*DWMWA_WINDOW_CORNER_PREFERENCE*/, &cornerPref, sizeof(cornerPref));
     }
     if (g_editBrush) DeleteObject(g_editBrush);
@@ -793,6 +754,7 @@ static void CopyPngToClipboard(const std::vector<uint8_t>& png) {
 
 // ------------------------------------------------------------------ Floating D2D Popup & Suggest Overlays
 // Floats cleanly above WebView2 child HWNDs (zero airspace clipping, zero Win32 white TrackPopupMenu!)
+static RECT DipToPxRect(D2D1_RECT_F r);
 namespace overlay {
 
 static constexpr wchar_t kPopupClass[] = L"SearchD2DPopupWnd";
@@ -806,7 +768,7 @@ struct FloatingD2D {
     ComPtr<ID2D1SolidColorBrush> brush;
     ComPtr<IDWriteTextFormat> fontTitle;
     ComPtr<IDWriteTextFormat> fontSmall;
-    ComPtr<IDWriteTextFormat> fontSmallRight;
+    ComPtr<IDWriteTextFormat> fontSmallRight, iconFont;
 
     bool ensureFactories() {
         if (!d2d && FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d.GetAddressOf()))) return false;
@@ -837,6 +799,11 @@ struct FloatingD2D {
                 DWRITE_TRIMMING tr{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
                 fontSmall->SetTrimming(&tr, nullptr);
             }
+        }
+        if (!iconFont && SUCCEEDED(dw->CreateTextFormat(L"Segoe MDL2 Assets", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 14, L"en-us", iconFont.GetAddressOf()))) {
+            iconFont->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            iconFont->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         }
         if (!fontSmallRight) {
             dw->CreateTextFormat(L"Segoe UI Variable Text", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -923,10 +890,142 @@ static void ApplyPopupDwm(HWND hwnd) {
     DwmSetWindowAttribute(hwnd, 34 /*DWMWA_BORDER_COLOR*/, &border, sizeof(border));
 }
 
+// The page has its own child HWND. A nonactivating owned popup keeps
+// hints above that window, without changing keyboard or pointer focus.
+static FloatingD2D hint;
+static std::vector<std::wstring> hintRows;
+static search_chrome::HitRect hintHit;
+
+static bool hintRefreshPending = false;
+static bool DownloadsHint() {
+    using H = search_chrome::HitKind;
+    return hintHit.kind == H::FootDownloads || hintHit.kind == H::DownloadBadge;
+}
+
+static void HideHint() {
+    hintRefreshPending = false;
+    if (g_hwnd) KillTimer(g_hwnd, kTimerHover);
+    if (hint.hwnd) ShowWindow(hint.hwnd, SW_HIDE);
+    hintRows.clear();
+    hintHit = {};
+}
+
+static LRESULT CALLBACK HintProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCHITTEST) return HTTRANSPARENT;
+    if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+    if (msg == WM_SIZE) { hint.resize(LOWORD(lp), HIWORD(lp)); return 0; }
+    if (msg == WM_ERASEBKGND) return 1;
+    if (msg == WM_DESTROY) { hint.releaseTarget(); hint.hwnd = nullptr; }
+    if (msg != WM_PAINT) return DefWindowProcW(hwnd,msg,wp,lp);
+    PAINTSTRUCT ps{};
+    BeginPaint(hwnd, &ps);
+    if (hint.ensureTarget()) {
+        auto* rt = hint.rt.Get();
+        rt->BeginDraw();
+        rt->Clear(g_theme.ground.d2d());
+        float y = 5;
+        for (size_t i=0; i<hintRows.size(); ++i) {
+            const auto& row = hintRows[i];
+            hint.brush->SetColor((i ? g_theme.muted : g_theme.ink).d2d());
+            rt->DrawTextW(row.c_str(), (UINT32)row.size(), i ? hint.fontSmall.Get() : hint.fontTitle.Get(),
+                          D2D1::RectF(12,y,rt->GetSize().width-12,y+23), hint.brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            y += 23;
+        }
+        if (rt->EndDraw() == D2DERR_RECREATE_TARGET) hint.releaseTarget();
+    }
+    EndPaint(hwnd, &ps);
+    return 0;
+}
+
+static std::vector<std::wstring> RecentRows() {
+    std::vector<std::wstring> rows{L"Recent downloads"};
+    if (g_chrome.activePrivate) { rows.push_back(L"Preview hidden in private tabs"); return rows; }
+    std::map<std::pair<int64_t,int64_t>,std::wstring> sorted;
+    auto add = [&](int64_t id, std::wstring name, std::wstring state, int64_t got, int64_t total) {
+        auto it = g_recentOwners.find(id);
+        if (it == g_recentOwners.end() || it->second.profile != g_profiles.activeProfileId) return;
+        if (name.size() > 36) name = name.substr(0,24) + L"\u2026" + name.substr(name.size()-10);
+        if (state == L"downloading" && total > 0) state = std::to_wstring((int)(100.0*got/total)) + L"%";
+        sorted[{it->second.created,id}] = state + L"   \u00b7   " + name;
+    };
+    if (g_downloadManager) for (const auto& d : g_downloadManager->snapshot()) {
+        if (!d.isPrivate) add(d.id, d.fileName, search::DownloadSnapshot::stateToString(d.state), d.receivedBytes, d.totalBytes);
+    }
+    for (const auto& d : g_fallbackDownloads) add(d.id,d.fileName,d.state,d.received,d.total);
+    for (auto it=sorted.rbegin(); it!=sorted.rend() && rows.size()<6; ++it) rows.push_back(it->second);
+    if (rows.size()==1) rows.push_back(L"No downloads this session");
+    return rows;
+}
+
+static void ShowHint() {
+    hintRefreshPending = false;
+    KillTimer(g_hwnd, kTimerHover);
+    if (hintHit.kind == search_chrome::HitKind::None || hintHit.kind != g_chrome.hoverKind ||
+        g_chrome.pressed || g_chrome.showQuick || g_pop.visible || g_closing) return;
+    if (DownloadsHint()) hintRows = RecentRows();
+    else {
+        std::wstring title = g_chrome.hoveredTooltip;
+        if (hintHit.kind == search_chrome::HitKind::ScreenshotBtn)
+            title = std::wstring(L"Capture screenshot (") + g_prefs.shortcut(L"Ctrl+Shift+X") + L")";
+        if (title.empty()) return;
+        hintRows = {title};
+    }
+    if (!hint.hwnd) {
+        WNDCLASSW wc{};
+        wc.lpfnWndProc = HintProc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpszClassName = L"SappionHover";
+        RegisterClassW(&wc);
+        hint.hwnd = CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_TRANSPARENT,
+            wc.lpszClassName, L"", WS_POPUP, 0,0,1,1, g_hwnd,nullptr,wc.hInstance,nullptr);
+    }
+    if (!hint.hwnd || !hint.ensureFactories()) return;
+    float width = DownloadsHint() ? 300.f : 0.f;
+    for (auto& row : hintRows) width = (std::max)(width, hint.measure(row, hint.fontTitle.Get())+26);
+    RECT anchor = DipToPxRect(hintHit.rc);
+    MapWindowPoints(g_hwnd, nullptr, (POINT*)&anchor, 2);
+    MONITORINFO mi{sizeof(mi)};
+    if (!GetMonitorInfoW(MonitorFromRect(&anchor,MONITOR_DEFAULTTONEAREST),&mi)) return;
+    int w = Px((std::min)(width,400.f)), h = Px(10.f + 23.f*(float)hintRows.size());
+    w = (std::min)(w,(int)(mi.rcWork.right-mi.rcWork.left-10));
+    int x = std::clamp<int>((anchor.left+anchor.right-w)/2, mi.rcWork.left+5, mi.rcWork.right-w-5);
+    int y = anchor.bottom+Px(6);
+    if (y+h>mi.rcWork.bottom-5) y = anchor.top-h-Px(6);
+    ApplyPopupDwm(hint.hwnd);
+    SetWindowPos(hint.hwnd, HWND_TOP, x,y,w,h, SWP_NOACTIVATE|SWP_SHOWWINDOW);
+    InvalidateRect(hint.hwnd, nullptr, FALSE);
+}
+
 static void DrawCheckMark(ID2D1HwndRenderTarget* rt, ID2D1SolidColorBrush* br, float cx, float cy, search_ui::RGBA col) {
     br->SetColor(col.d2d());
     rt->DrawLine(D2D1::Point2F(cx - 4.0f, cy + 0.2f), D2D1::Point2F(cx - 1.2f, cy + 3.0f), br, 1.5f);
     rt->DrawLine(D2D1::Point2F(cx - 1.2f, cy + 3.0f), D2D1::Point2F(cx + 4.2f, cy - 3.0f), br, 1.5f);
+}
+
+// Segoe MDL2 Assets ships with Windows 10 and 11.
+static wchar_t MenuGlyph(int id) {
+    switch (id) {
+    case CMD_NEW_TAB: case CMD_POPUP_GRP_NEW_TAB: return 0xE710;
+    case CMD_NEW_PRIVATE: return 0xE72E;
+    case CMD_REOPEN_TAB: return 0xE7A7;
+    case CMD_TOGGLE_LAYOUT: return 0xE700;
+    case CMD_TOGGLE_BM_BAR: return 0xE735;
+    case CMD_TOGGLE_DUSK: return 0xE708;
+    case CMD_POPUP_TAB_SPLIT: case CMD_SPLIT_TOGGLE: return 0xE89F;
+    case CMD_CAPTURE_SCREENSHOT: return 0xE722;
+    case CMD_BOOKMARKS: case CMD_BOOKMARK_PAGE: return 0xE8A4;
+    case CMD_HISTORY: return 0xE81C;
+    case CMD_DOWNLOADS: return 0xE896;
+    case CMD_PASSWORDS: return 0xE8D7;
+    case CMD_EXTENSIONS: return 0xECA5;
+    case CMD_IMPORT: return 0xE8B5;
+    case CMD_SETTINGS: case CMD_PROFILES_SETTINGS: return 0xE713;
+    case CMD_POPUP_TAB_PIN: return 0xE718;
+    case CMD_COPY_URL: case CMD_POPUP_TAB_DUP: return 0xE8C8;
+    case CMD_POPUP_TAB_CLOSE: case CMD_POPUP_GRP_CLOSE: return 0xE711;
+    case CMD_POPUP_TAB_MUTE: return 0xE74F;
+    default: return 0;
+    }
 }
 
 static LRESULT CALLBACK PopupWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -963,7 +1062,11 @@ static LRESULT CALLBACK PopupWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                     rt->FillRoundedRectangle(D2D1::RoundedRect(rr, 7.0f, 7.0f), br);
                 }
                 auto inkCol = !it.enabled ? g_theme.faint : (it.danger ? g_theme.danger : g_theme.ink);
-                if (it.checked) DrawCheckMark(rt, br, rr.left + 12.0f, (rr.top + rr.bottom) * 0.5f, it.enabled ? g_theme.ink : g_theme.faint);
+                if (wchar_t glyph = MenuGlyph(it.cmdId); glyph && g_pop.d2d.iconFont) {
+                    br->SetColor(inkCol.d2d());
+                    rt->DrawTextW(&glyph, 1, g_pop.d2d.iconFont.Get(),
+                                  D2D1::RectF(rr.left+5, rr.top, rr.left+27, rr.bottom), br);
+                }
                 float rightEdge = rr.right - 10.0f;
                 if (!it.shortcut.empty()) {
                     float sw = g_pop.d2d.measure(it.shortcut, g_pop.d2d.fontSmall.Get()) + 6.0f;
@@ -972,9 +1075,13 @@ static LRESULT CALLBACK PopupWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                                   D2D1::RectF(rr.right - 10.0f - sw, rr.top, rr.right - 10.0f, rr.bottom), br);
                     rightEdge -= sw + 14.0f;
                 }
+                if (it.checked) {
+                    DrawCheckMark(rt, br, rightEdge - 5, (rr.top+rr.bottom)*.5f, inkCol);
+                    rightEdge -= 18;
+                }
                 br->SetColor(inkCol.d2d());
                 rt->DrawTextW(it.label.c_str(), (UINT32)it.label.size(), g_pop.d2d.fontTitle.Get(),
-                              D2D1::RectF(rr.left + 26.0f, rr.top, (std::max)(rr.left + 28.0f, rightEdge), rr.bottom), br);
+                              D2D1::RectF(rr.left + 34.0f, rr.top, (std::max)(rr.left + 36.0f, rightEdge), rr.bottom), br);
                 y += 29.0f;
             }
             if (rt->EndDraw() == D2DERR_RECREATE_TARGET) g_pop.d2d.releaseTarget();
@@ -1079,11 +1186,15 @@ static void EnsurePopupWindow() {
 static void ShowPopupMenuAt(POINT screenPt, bool alignRight,
                             std::vector<search_chrome::PopupMenuItem> items,
                             int ctxTabId = -1, const std::wstring& ctxGroupId = L"") {
-    if (g_bench || g_closing || items.empty()) return;
+    if ((g_bench && !g_testInput) || g_closing || items.empty()) return;
+    HideHint();
     HideSuggestOverlay();
     EnsurePopupWindow();
     if (!g_pop.d2d.hwnd) return;
     g_pop.d2d.ensureFactories();
+    for (auto& item : items) {
+        if (auto it = g_prefs.keyEdits.find(item.shortcut); it != g_prefs.keyEdits.end()) item.shortcut = it->second;
+    }
     g_pop.items = std::move(items);
     g_pop.hover = -1;
     g_pop.pressed = false;
@@ -1098,7 +1209,7 @@ static void ShowPopupMenuAt(POINT screenPt, bool alignRight,
             maxShort = (std::max)(maxShort, g_pop.d2d.measure(it.shortcut, g_pop.d2d.fontSmall.Get()));
         totalH += 29.0f;
     }
-    float dipW = std::clamp(10.0f + 26.0f + maxLabel + (maxShort > 0 ? 20.0f + maxShort : 0.0f) + 14.0f, 192.0f, 440.0f);
+    float dipW = std::clamp(10.0f + 34.0f + 18.0f + maxLabel + (maxShort > 0 ? 20.0f + maxShort : 0.0f) + 14.0f, 192.0f, 440.0f);
     int pw = Px(dipW), ph = Px(totalH);
 
     HMONITOR mon = MonitorFromPoint(screenPt, MONITOR_DEFAULTTONEAREST);
@@ -1113,9 +1224,9 @@ static void ShowPopupMenuAt(POINT screenPt, bool alignRight,
 
     ApplyPopupDwm(g_pop.d2d.hwnd);
     g_pop.visible = true;
-    SetWindowPos(g_pop.d2d.hwnd, HWND_TOPMOST, x, y, pw, ph, SWP_SHOWWINDOW);
+    SetWindowPos(g_pop.d2d.hwnd, HWND_TOPMOST, x, y, pw, ph, SWP_SHOWWINDOW | (g_testInput ? SWP_NOACTIVATE : 0));
     InvalidateRect(g_pop.d2d.hwnd, nullptr, FALSE);
-    SetFocus(g_pop.d2d.hwnd);
+    if (!g_testInput) SetFocus(g_pop.d2d.hwnd);
 }
 
 static LRESULT CALLBACK SuggestWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1221,21 +1332,27 @@ static void HideSuggestOverlay() {
 }
 
 static void PositionSuggestOverlay() {
-    if (!g_addrEditing || g_suggestItems.empty() || g_bench || g_closing) {
+    if (!g_addrEditing || g_suggestItems.empty() || (g_bench && !g_testInput) || g_closing) {
         HideSuggestOverlay();
         return;
     }
     overlay::EnsureSuggestWindow();
     if (!overlay::g_sug.d2d.hwnd) return;
-    const auto& ap = g_renderer.lastLayout().addrPillRect;
+    const auto& ap = g_suggestionAnchor;
     POINT pt{Px(ap.left), Px(ap.bottom + 4.0f)};
     ClientToScreen(g_hwnd, &pt);
-    float dipW = (std::max)(ap.right - ap.left, 340.0f);
+    float dipW = (std::max)(ap.right - ap.left, g_centerEditing ? 150.0f : 340.0f);
     float dipH = 10.0f + (float)g_suggestItems.size() * 34.0f;
     int pw = Px(dipW), ph = Px(dipH);
     HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi{sizeof(mi)};
     GetMonitorInfoW(mon, &mi);
+    if (pt.y + ph > mi.rcWork.bottom - 6) {
+        POINT above{0, Px(ap.top - 4)};
+        ClientToScreen(g_hwnd, &above);
+        if (above.y - ph >= mi.rcWork.top) pt.y = above.y - ph;
+        else ph = (std::max)(1L, mi.rcWork.bottom - pt.y - 6);
+    }
     if (pt.x + pw > mi.rcWork.right - 6) pt.x = mi.rcWork.right - pw - 6;
     if (pt.x < mi.rcWork.left + 6) pt.x = mi.rcWork.left + 6;
     overlay::ApplyPopupDwm(overlay::g_sug.d2d.hwnd);
@@ -1396,12 +1513,12 @@ static void RebuildQuickItems() {
     }
     struct CmdSpec { const wchar_t* title; const wchar_t* sub; UINT cmd; };
     static constexpr CmdSpec kCmds[] = {
-        {L"Settings", L"search://settings", CMD_SETTINGS},
-        {L"Passwords", L"search://passwords", CMD_PASSWORDS},
-        {L"Bookmarks", L"search://bookmarks", CMD_BOOKMARKS},
-        {L"History", L"search://history", CMD_HISTORY},
-        {L"Downloads", L"search://downloads", CMD_DOWNLOADS},
-        {L"Extensions", L"search://settings/extensions", CMD_EXTENSIONS},
+        {L"Settings", L"sappion://settings", CMD_SETTINGS},
+        {L"Passwords", L"sappion://settings/passwords", CMD_PASSWORDS},
+        {L"Bookmarks", L"sappion://bookmarks", CMD_BOOKMARKS},
+        {L"History", L"sappion://history", CMD_HISTORY},
+        {L"Downloads", L"sappion://downloads", CMD_DOWNLOADS},
+        {L"Extensions", L"sappion://settings/extensions", CMD_EXTENSIONS},
         {L"New private tab", L"Ctrl+Shift+N", CMD_NEW_PRIVATE},
         {L"Toggle Split View", L"Ctrl+Alt+N", CMD_SPLIT_TOGGLE},
         {L"Capture screenshot", L"Ctrl+Shift+X", CMD_CAPTURE_SCREENSHOT},
@@ -1411,7 +1528,7 @@ static void RebuildQuickItems() {
     };
     for (const auto& c : kCmds) {
         QuickTarget qt; qt.kind = QuickTarget::Kind::Command; qt.cmdId = c.cmd;
-        push(c.title, c.sub, std::move(qt));
+        push(c.title, g_prefs.shortcut(c.sub), std::move(qt));
     }
     if (g_chrome.quickSelected >= (int)g_chrome.quickItems.size())
         g_chrome.quickSelected = (std::max)(0, (int)g_chrome.quickItems.size() - 1);
@@ -1423,6 +1540,11 @@ static bool g_chromeDirty = true;
 static void MarkChromeDirty() {
     g_chromeDirty = true;
     if (g_hwnd && !g_closing) InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+static std::wstring InternalAddress(const Tab& t) {
+    return L"sappion://" + t.internalRoute +
+        (t.internalRoute == L"settings" && !t.internalPage.empty() ? L"/" + t.internalPage : L"");
 }
 
 static void RebuildChromeState() {
@@ -1438,7 +1560,9 @@ static void RebuildChromeState() {
     g_chrome.activeInsecure = at && at->url.starts_with(L"http://") && !search::IsLoopbackHost(search::HostOfUrl(at->url));
     g_chrome.activeBookmarked = at && !at->url.empty() && g_bookmarks.contains(at->url);
     g_chrome.activeBlockedCount = at ? at->blockedCount : 0;
-    g_chrome.addrEditing = g_addrEditing;
+    g_chrome.centerEditing = g_addrEditing && g_centerEditing;
+    g_chrome.addrEditing = g_addrEditing && !g_centerEditing;
+    g_chrome.centerText = at && g_chrome.activeIsBlank ? at->centerDraft : L"";
     g_chrome.addrEmpty = !g_addrEdit || GetWindowTextLengthW(g_addrEdit) == 0;
     g_chrome.findEditing = at && !at->findTerm.empty();
     g_chrome.findMatchIndex = at ? at->findMatchIndex : 0;
@@ -1449,8 +1573,8 @@ static void RebuildChromeState() {
     g_chrome.showPopup = false;       // Rendered in floating PopupOverlayWnd above WebView2
 
     if (at) {
-        if (at->url == L"about:blank" || at->url.empty()) g_chrome.displayAddress.clear();
-        else if (at->isInternal) g_chrome.displayAddress = at->url;
+        if (at->url == L"about:blank" || at->url.empty()) g_chrome.displayAddress = at->addressDraft;
+        else if (at->isInternal) g_chrome.displayAddress = InternalAddress(*at);
         else g_chrome.displayAddress = search::PrettyUrl(at->url);
     } else g_chrome.displayAddress.clear();
 
@@ -1581,8 +1705,11 @@ static void SyncChromeAndLayout() {
     const auto lay = g_renderer.computeLayout(ToDip(rc.right), ToDip(rc.bottom), g_prefs, g_chrome);
 
     if (g_addrEdit) {
-        if (g_addrEditing && !g_fullscreen) {
-            RECT er = DipToPxRect(lay.addrEditRect);
+        if (g_addrEditing && (!g_fullscreen || (g_centerEditing && g_chrome.activeIsBlank))) {
+            const bool center = g_centerEditing && lay.homeBox.right > lay.homeBox.left;
+            g_suggestionAnchor = center ? lay.homeBox : lay.addrPillRect;
+            auto field = center ? lay.homeEdit : lay.addrEditRect;
+            RECT er = DipToPxRect(field);
             SetWindowPos(g_addrEdit, HWND_TOP, er.left, er.top, er.right - er.left, er.bottom - er.top, SWP_SHOWWINDOW | SWP_NOACTIVATE);
         } else {
             ShowWindow(g_addrEdit, SW_HIDE);
@@ -1612,7 +1739,10 @@ static void SyncChromeAndLayout() {
 
     const bool hideForOverlay = g_chrome.showQuick || (at && (at->crashed || at->phishVisible));
     for (auto& t : g_tabs) {
-        if (!t->controller) continue;
+        if (!t->controller) {
+            if (t->pageContainer && IsWindowVisible(t->pageContainer)) ShowWindow(t->pageContainer, SW_HIDE);
+            continue;
+        }
         // Layout also runs on chrome-only changes. Avoid sending duplicate
         // visibility and sizing calls to every WebView2 controller.
         if (t.get() == at || t.get() == sec || t->pinned) RestoreTabMemory(t.get());
@@ -1621,10 +1751,18 @@ static void SyncChromeAndLayout() {
                                           !sec->crashed && !sec->phishVisible);
         if (visible) {
             const RECT& bounds = primary ? pRect : sRect;
-            if ((!t->lastBounds || !EqualRect(&*t->lastBounds, &bounds)) &&
-                SUCCEEDED(t->controller->put_Bounds(bounds))) t->lastBounds = bounds;
+            int radius = lay.cards && !sec && !g_fullscreen ? Px(search_ui::kCardRadius - 1) : 0;
+            if (!t->lastBounds || !EqualRect(&*t->lastBounds, &bounds) || t->clipRadius != radius) {
+                RECT local{0, 0, (std::max)(1L, bounds.right-bounds.left), (std::max)(1L, bounds.bottom-bounds.top)};
+                SetWindowPos(t->pageContainer, HWND_BOTTOM, bounds.left, bounds.top, local.right, local.bottom, SWP_NOACTIVATE);
+                HRGN clip = radius ? CreateRoundRectRgn(0, 0, local.right+1, local.bottom+1, 2*radius, 2*radius) : nullptr;
+                if (!SetWindowRgn(t->pageContainer, clip, TRUE) && clip) DeleteObject(clip);
+                t->clipRadius = radius;
+                if (SUCCEEDED(t->controller->put_Bounds(local))) t->lastBounds = bounds;
+            }
         }
         if (t->visible != visible && SUCCEEDED(t->controller->put_IsVisible(visible))) {
+            ShowWindow(t->pageContainer, visible ? SW_SHOWNOACTIVATE : SW_HIDE);
             if (!visible && t->visible.value_or(false) && t.get() != at && t.get() != sec) {
                 // Idle time starts at hide, even for long foreground sessions.
                 search::TabLifecycleEntry entry;
@@ -1642,18 +1780,30 @@ static void SyncChromeAndLayout() {
     InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 
-static void BeginAddressEdit(bool selectAll = true) {
-    if (g_fullscreen || !g_addrEdit) return;
+static void StopVoice();
+static void BeginAddressEdit(bool selectAll = true, bool center = false) {
+    StopVoice();
+    overlay::HideHint();
+    if ((g_fullscreen && !(center && g_chrome.activeIsBlank)) || !g_addrEdit) return;
     HidePopupOverlay();
-    if (g_chrome.showQuick) { g_chrome.showQuick = false; }
-    g_addrEditing = true;
+    HideSuggestOverlay();
+    g_suggestItems.clear();
+    g_chrome.showQuick = false;
     auto* t = ActiveTab();
-    std::wstring val = (t && t->url != L"about:blank") ? t->url : L"";
+    const bool blank = t && (t->url.empty() || t->url == L"about:blank");
+    g_centerEditing = center && blank;
+    g_addrEditing = true;
+    std::wstring val = !t ? L"" : g_centerEditing ? t->centerDraft :
+        (blank || !t->addressDraft.empty()) ? t->addressDraft : t->isInternal ? InternalAddress(*t) : t->url;
+    g_settingEditorText = true;
     SetWindowTextW(g_addrEdit, val.c_str());
+    SendMessageW(g_addrEdit, EM_EMPTYUNDOBUFFER, 0, 0);
+    g_settingEditorText = false;
     SyncChromeAndLayout();
     SetFocus(g_addrEdit);
     if (selectAll) SendMessageW(g_addrEdit, EM_SETSEL, 0, -1);
     else SendMessageW(g_addrEdit, EM_SETSEL, (WPARAM)val.size(), (LPARAM)val.size());
+    if (!val.empty() && (blank || !t->addressDraft.empty())) UpdateSuggestionsFromEdit();
     KickAnimation();
 }
 
@@ -1663,6 +1813,88 @@ static void EndAddressEdit() {
     HideSuggestOverlay();
     SyncChromeAndLayout();
     KickAnimation();
+}
+
+// Windows in-process speech recognition is created only on a mic click.
+// No recording or transcript is stored. Recognized text remains editable.
+static ComPtr<ISpRecognizer> g_voice;
+static ComPtr<ISpRecoContext> g_speech;
+static ComPtr<ISpRecoGrammar> g_dictation;
+static int g_voiceTab = -1;
+
+static void StopVoice() {
+    if (g_voiceTab < 0) return;
+    KillTimer(g_hwnd, kTimerVoice);
+    g_voiceTab = -1;
+    g_chrome.listening = false;
+    g_chrome.voiceLevel = 0;
+    if (g_dictation) g_dictation->SetDictationState(SPRS_INACTIVE);
+    if (g_voice) g_voice->SetRecoState(SPRST_INACTIVE_WITH_PURGE);
+    g_dictation.Reset();
+    g_speech.Reset();
+    g_voice.Reset();
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+static void StartVoice() {
+    auto* t = ActiveTab();
+    if (!t || g_bench || !g_chrome.activeIsBlank || g_chrome.listening) return;
+    EndAddressEdit();
+    SetFocus(g_hwnd);
+    g_voiceTab = t->id;
+    ComPtr<ISpObjectTokenCategory> inputs;
+    ComPtr<ISpObjectToken> mic;
+    PWSTR tokenId = nullptr;
+    const ULONGLONG events = SPFEI(SPEI_RECOGNITION) | SPFEI(SPEI_SR_AUDIO_LEVEL) | SPFEI(SPEI_FALSE_RECOGNITION);
+    bool ok = SUCCEEDED(CoCreateInstance(CLSID_SpInprocRecognizer,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&g_voice))) &&
+        SUCCEEDED(CoCreateInstance(CLSID_SpObjectTokenCategory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&inputs))) &&
+        SUCCEEDED(inputs->SetId(SPCAT_AUDIOIN, FALSE)) && SUCCEEDED(inputs->GetDefaultTokenId(&tokenId)) &&
+        SUCCEEDED(CoCreateInstance(CLSID_SpObjectToken,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&mic))) && SUCCEEDED(mic->SetId(nullptr,tokenId,FALSE)) &&
+        SUCCEEDED(g_voice->SetInput(mic.Get(),TRUE)) && SUCCEEDED(g_voice->CreateRecoContext(&g_speech)) &&
+        SUCCEEDED(g_speech->SetNotifyWindowMessage(g_hwnd, WM_APP_VOICE, 0, 0)) &&
+        SUCCEEDED(g_speech->SetInterest(events,events)) && SUCCEEDED(g_speech->CreateGrammar(1,&g_dictation)) &&
+        SUCCEEDED(g_dictation->LoadDictation(nullptr,SPLO_STATIC)) &&
+        SUCCEEDED(g_dictation->SetDictationState(SPRS_ACTIVE)) &&
+        SUCCEEDED(g_voice->SetRecoState(SPRST_ACTIVE));
+    CoTaskMemFree(tokenId);
+    if (!ok || g_voiceTab < 0 || !SetTimer(g_hwnd,kTimerVoice,20000,nullptr)) {
+        StopVoice();
+        SetToast(L"Check your microphone and installed Windows speech language.");
+        return;
+    }
+    g_chrome.listening = true;
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+static void VoiceEvent() {
+    SPEVENT ev{};
+    ULONG count = 0;
+    while (g_speech && g_speech->GetEvents(1,&ev,&count)==S_OK && count) {
+        const bool result = ev.eEventId == SPEI_RECOGNITION || ev.eEventId == SPEI_FALSE_RECOGNITION;
+        std::wstring phrase;
+        if (ev.eEventId == SPEI_SR_AUDIO_LEVEL) {
+            g_chrome.voiceLevel = std::clamp((float)ev.wParam/100.f,0.f,1.f);
+            InvalidateRect(g_hwnd, nullptr, FALSE);
+        } else if (ev.eEventId == SPEI_RECOGNITION && ev.lParam) {
+            PWSTR words = nullptr;
+            auto* recognition = reinterpret_cast<ISpRecoResult*>(ev.lParam);
+            if (SUCCEEDED(recognition->GetText((ULONG)SP_GETWHOLEPHRASE,(ULONG)SP_GETWHOLEPHRASE,TRUE,&words,nullptr)) && words)
+                phrase = words;
+            CoTaskMemFree(words);
+        }
+        if (ev.elParamType == SPET_LPARAM_IS_OBJECT && ev.lParam) reinterpret_cast<IUnknown*>(ev.lParam)->Release();
+        if (!result) continue;
+        auto* t = ActiveTab();
+        const bool current = t && t->id == g_voiceTab && g_chrome.activeIsBlank;
+        StopVoice();
+        if (!current) return;
+        if (phrase.empty()) { SetToast(L"No speech detected. Try again."); return; }
+        if (!t->centerDraft.empty()) phrase.insert(0,1,L' ');
+        BeginAddressEdit(false,true);
+        SendMessageW(g_addrEdit,EM_REPLACESEL,TRUE,(LPARAM)phrase.c_str());
+        UpdateSuggestionsFromEdit();
+        return;
+    }
 }
 
 // ------------------------------------------------------------------ Fullscreen
@@ -1693,9 +1925,9 @@ static void SetFullscreen(bool full) {
 
 // ------------------------------------------------------------------ Autocomplete
 static void UpdateSuggestionsFromEdit() {
-    if (g_bench || !g_addrEdit || !g_addrEditing) { HideSuggestOverlay(); return; }
-    wchar_t buf[1024]{};
-    GetWindowTextW(g_addrEdit, buf, 1024);
+    if ((g_bench && !g_testInput) || !g_addrEdit || !g_addrEditing) { HideSuggestOverlay(); return; }
+    wchar_t buf[4096]{};
+    GetWindowTextW(g_addrEdit, buf, (int)std::size(buf));
     std::wstring q(buf);
     if (q.empty()) { g_suggestItems.clear(); HideSuggestOverlay(); return; }
 
@@ -1727,6 +1959,7 @@ static void UpdateSuggestionsFromEdit() {
 static void ExecuteSuggestion(int index) {
     if (index < 0 || index >= (int)g_suggestItems.size()) return;
     auto item = g_suggestItems[index];
+    if (auto* tab = ActiveTab()) (g_centerEditing ? tab->centerDraft : tab->addressDraft).clear();
     EndAddressEdit();
     switch (item.kind) {
     case search::SuggestionKind::OpenTab: {
@@ -1737,7 +1970,7 @@ static void ExecuteSuggestion(int index) {
     }
     case search::SuggestionKind::Command:
         if (item.target == L"settings") OpenInternalPage(L"settings");
-        else if (item.target == L"passwords") OpenInternalPage(L"passwords");
+        else if (item.target == L"passwords") OpenInternalPage(L"settings", L"passwords");
         else if (item.target == L"bookmarks") OpenInternalPage(L"bookmarks");
         else if (item.target == L"history") OpenInternalPage(L"history");
         else if (item.target == L"downloads") OpenInternalPage(L"downloads");
@@ -1757,6 +1990,24 @@ static bool EnsureInternalHostFiles() {
     std::error_code ec;
     fs::create_directories(dir, ec);
     auto page = search_pages::kInternalHtmlStr();
+    // Static catalog only. User overrides arrive as structured preferences,
+    // never interpolated into HTML or executable JavaScript.
+    auto catalog = search::Json::makeObj();
+    auto& rows = catalog.obj["bindings"] = search::Json::makeArr();
+    for (const auto& b : search::keys::bindings) {
+        auto row = search::Json::makeObj();
+        row.obj["name"] = search::Json::makeWStr(b.name);
+        row.obj["original"] = search::Json::makeWStr(b.original);
+        rows.arr.push_back(std::move(row));
+    }
+    auto& choices = catalog.obj["keyChoices"] = search::Json::makeArr();
+    for (const auto& [code, key] : search::keys::choices()) choices.arr.push_back(search::Json::makeWStr(key));
+    const auto keyPos = page.find("__SAPPION_KEYS__");
+    auto data = catalog.dump();
+    if (keyPos == page.npos) return false;
+    for (size_t pos=0; (pos=data.find_first_of("<&",pos))!=data.npos; ++pos)
+        data.replace(pos,1,data[pos]=='<' ? "&lt;" : "&amp;");
+    page.replace(keyPos, sizeof("__SAPPION_KEYS__")-1, data);
     const auto nonce = search::WideToUtf8(GenerateNonce());
     if (nonce.size() < 24) return false;
     for (size_t i = 0; (i = page.find("__SEARCH_NONCE__", i)) != std::string::npos; i += nonce.size())
@@ -1771,8 +2022,9 @@ static void ParseInternalUrl(const std::wstring& url, std::wstring& outRoute, st
     outPage = g_prefs.lastSettingsPage.empty() ? L"general" : g_prefs.lastSettingsPage;
     std::wstring u = url;
     if (search::EqualsIgnoreCaseAscii(u, L"chrome://extensions")) { outRoute = L"settings"; outPage = L"extensions"; return; }
-    if (!search::StartsWithIgnoreCaseAscii(u, L"search://")) return;
-    u.erase(0, 9);
+    if (search::StartsWithIgnoreCaseAscii(u, L"sappion://")) u.erase(0, 10);
+    else if (search::StartsWithIgnoreCaseAscii(u, L"search://")) u.erase(0, 9);
+    else return;
     auto slash = u.find(L'/');
     if (slash == std::wstring::npos) {
         outRoute = u.empty() ? L"settings" : u;
@@ -1782,6 +2034,7 @@ static void ParseInternalUrl(const std::wstring& url, std::wstring& outRoute, st
         while (!detail.empty() && detail.back() == L'/') detail.pop_back();
         if (!detail.empty()) outPage = detail;
     }
+    if (outRoute == L"passwords") { outRoute = L"settings"; outPage = L"passwords"; }
     if (outRoute == L"release-notes") { outRoute = L"settings"; outPage = L"whatsNew"; }
 }
 
@@ -1966,7 +2219,7 @@ static void ToggleReaderMode(Tab* t) {
             if (SUCCEEDED(hr) && json && wcscmp(json, L"\"none\"") == 0)
                 SetToast(L"No article detected on this page");
             else
-                SetToast(L"Reading mode — Ctrl+Shift+R to exit");
+                SetToast(std::wstring(L"Reading mode - ") + g_prefs.shortcut(L"Ctrl+Shift+R") + L" to exit");
             return S_OK;
         }).Get());
 }
@@ -2079,13 +2332,13 @@ static void CaptureActiveScreenshot() {
             if (doSave) {
                 SYSTEMTIME st{}; GetLocalTime(&st);
                 wchar_t fname[64]{};
-                swprintf_s(fname, L"Search-%04d%02d%02d-%02d%02d%02d.png",
+                swprintf_s(fname, L"SAPPION-%04d%02d%02d-%02d%02d%02d.png",
                            st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
                 fs::path dir = DefaultScreenshotsDir();
                 std::error_code ec; fs::create_directories(dir, ec);
                 std::string raw(reinterpret_cast<const char*>(bytes.data()), bytes.size());
                 if (search::WriteFileAtomic(dir / fname, raw)) {
-                    SetToast(doCopy ? L"Screenshot saved & copied to clipboard" : L"Screenshot saved to Pictures\\Search Screenshots");
+                    SetToast(doCopy ? L"Screenshot saved & copied to clipboard" : L"Screenshot saved to Pictures\\SAPPION Screenshots");
                 } else {
                     SetToast(doCopy ? L"Screenshot copied (save failed)" : L"Failed to save screenshot");
                 }
@@ -2294,8 +2547,10 @@ static void HydrateInternalTab(Tab* t, const std::wstring& toastMsg) {
     if (route == L"bookmarks") d.obj["bookmarks"] = g_bookmarks.toJson();
     if (route == L"history") d.obj["history"] = g_history.toJson();
     if (route == L"downloads") d.obj["downloads"] = BuildUnifiedDownloadsJson();
-    if (route == L"passwords" || (settings && (page == L"passwords" || page == L"about")))
+    if (settings && page == L"passwords") {
+        if (auto* profile = g_profiles.active()) d.obj["profileName"] = search::Json::makeWStr(profile->name);
         d.obj["helloAvailable"] = search::Json::makeBool(search::PasswordVault::isHelloAvailable());
+    }
     d.obj["shieldRules"] = search::Json::makeNum((double)g_shield.ruleCount());
     d.obj["version"] = search::Json::makeWStr(kAppVersion);
     if (settings && page == L"tabs") d.obj["archiveCount"] = search::Json::makeNum((double)g_archive.size());
@@ -2401,7 +2656,7 @@ static void HandleInternalMessage(Tab* t, ICoreWebView2WebMessageReceivedEventAr
         const auto route = msg.getWStr("route");
         const auto page = msg.getWStr("page");
         static const std::set<std::wstring> tools{
-            L"bookmarks", L"history", L"downloads", L"passwords", L"archive", L"import"};
+            L"bookmarks", L"history", L"downloads", L"archive", L"import"};
         static const std::set<std::wstring> sections{
             L"whatsNew", L"general", L"appearance", L"themes", L"tabs", L"performance",
             L"browsing", L"spaces", L"profiles", L"passwords", L"privacy", L"permissions",
@@ -2428,10 +2683,33 @@ static void HandleInternalMessage(Tab* t, ICoreWebView2WebMessageReceivedEventAr
             PostMessageW(g_hwnd, WM_APP_EXT_LOADED, t->id, 1);
     } else if (type == "enableExtension" || type == "disableExtension" || type == "removeExtension") {
         UpdateExtension(t->id, type, msg.getWStr("id"));
+    } else if (type == "bindShortcut" || type == "resetShortcuts") {
+        if (t != ActiveTab() || t->internalRoute != L"settings" || t->internalPage != L"keyboard") return;
+        auto edits = g_prefs.keyEdits;
+        if (type == "resetShortcuts") edits.clear();
+        else {
+            auto original = msg.getWStr("original"), key = msg.getWStr("key");
+            if (original == key) edits.erase(original);
+            else edits[original] = key;
+        }
+        if (!search::keys::valid(edits)) { HydrateInternalTab(t, L"Shortcut unavailable or already assigned"); return; }
+        g_prefs.keyEdits = std::move(edits);
+        SavePrefs();
+        HydrateInternalTab(t, L"Shortcuts saved");
+        SyncChromeAndLayout();
     } else if (type == "setPref") {
         std::string key = msg.getStr("key");
         auto* val = msg.get("value");
+        const bool save = g_prefs.passwordsSave, fill = g_prefs.passwordsFill;
+        const bool autofill = key == "passwords.save" || key == "passwords.fill";
         if (val && g_prefs.applyKey(key, *val)) {
+            if (autofill && !ApplyAllTabsSettings()) {
+                g_prefs.passwordsSave = save;
+                g_prefs.passwordsFill = fill;
+                ApplyAllTabsSettings();
+                HydrateInternalTab(t, L"Could not apply the change. Restart SAPPION and try again.");
+                return;
+            }
             SavePrefs();
             if (key == "downloads.maxConnections" && g_downloadManager)
                 g_downloadManager->setMaxConnections(g_prefs.downloadMaxConnections);
@@ -2449,13 +2727,13 @@ static void HandleInternalMessage(Tab* t, ICoreWebView2WebMessageReceivedEventAr
                 g_lifecycle.setConfig(cfg);
             }
             RefreshTheme();
-            ApplyAllTabsSettings();
+            if (!autofill) ApplyAllTabsSettings();
             if (key == "pages.dusk") {
                 for (auto& tab : g_tabs) InjectDuskIfEnabled(tab.get());
             }
             SyncChromeAndLayout();
             KickAnimation();
-        }
+        } else HydrateInternalTab(t, L"Could not save that setting");
     } else if (type == "openUrl") {
         std::wstring rawUrl = msg.getWStr("url");
         if (!IsSafeOpenUrlScheme(rawUrl)) {
@@ -2658,8 +2936,10 @@ static void HandleInternalMessage(Tab* t, ICoreWebView2WebMessageReceivedEventAr
         if (g_downloadManager) g_downloadManager->clearCompleted();
         std::erase_if(g_fallbackDownloads, [](const auto& d) { return d.state == L"completed" || d.state == L"interrupted"; });
         HydrateInternalTab(t);
-    } else if (type == "openHelloTest") {
-        CreateTab(false, kHelloUrl);
+    } else if (type == "signInOptions" || type == "clearPasswords") {
+        if (g_bench || t != ActiveTab() || t->internalRoute != L"settings" || t->internalPage != L"passwords") return;
+        if (type == "signInOptions") ShellExecuteW(g_hwnd, L"open", L"ms-settings:signinoptions", nullptr, nullptr, SW_SHOWNORMAL);
+        else PostMessageW(g_hwnd, WM_APP_CLEAR_PASSWORDS, t->id, 0);
     } else if (type == "clearBrowsingData") {
         bool doHist = msg.getBool("history", false);
         bool doCookies = msg.getBool("cookies", false);
@@ -2708,36 +2988,10 @@ static void HandleInternalMessage(Tab* t, ICoreWebView2WebMessageReceivedEventAr
 // ------------------------------------------------------------------ Unified Keyboard Shortcut Dispatcher
 static bool DispatchShortcut(UINT vk, bool ctrl, bool shift, bool alt, bool fromEdit, bool fromWebView) {
     if (g_bench) return false;
-    UINT action = 0;
-
+    if (GetKeyState(VK_RMENU) & 0x8000) return false; // AltGr
+    UINT action = search::keys::command(g_prefs.keyEdits, vk, ctrl, shift, alt);
+    if (fromEdit && ctrl && !shift && !alt && vk == 'H' && action == CMD_HISTORY) return false;
     if (ctrl && !alt) {
-        switch (vk) {
-        case 'T': action = shift ? CMD_REOPEN_TAB : CMD_NEW_TAB; break;
-        case 'N': if (shift) action = CMD_NEW_PRIVATE; break;
-        case 'W': action = CMD_CLOSE_TAB; break;
-        case 'L': action = CMD_FOCUS_ADDR; break;
-        case 'K': action = CMD_QUICK_SWITCHER; break;
-        case 'F': action = CMD_FIND; break;
-        case 'R': action = shift ? CMD_READER : CMD_RELOAD; break;
-        case 'S': if (shift) action = CMD_TOGGLE_LAYOUT; break; // Never steal Ctrl+S Save from webpages!
-        case 'B': action = shift ? CMD_BOOKMARK_PAGE : CMD_TOGGLE_SIDEBAR_FOLD; break;
-        case 'P': if (shift) action = CMD_PIP; break;
-        case 'H': action = shift ? CMD_HIDE_ELEMENT : (fromEdit ? 0 : CMD_HISTORY); break;
-        case 'U': if (shift) action = CMD_MANAGE_HIDDEN; break;
-        case 'D': action = CMD_DUPLICATE_TAB; break;
-        case 'M': action = CMD_MUTE_ACTIVE; break;
-        case 'X': if (shift) action = CMD_CAPTURE_SCREENSHOT; break;
-        case 'C': if (shift) action = CMD_COPY_URL; break;
-        case 'V': if (shift) action = CMD_PASTE_GO; break;
-        case 'Y': action = CMD_HISTORY; break;
-        case 'J': if (shift) action = CMD_DOWNLOADS; break;
-        case VK_OEM_COMMA: action = CMD_SETTINGS; break;
-        case VK_TAB: action = shift ? CMD_PREV_TAB : CMD_NEXT_TAB; break;
-        case VK_OEM_PLUS: action = CMD_ZOOM_IN; break;
-        case VK_OEM_MINUS: action = CMD_ZOOM_OUT; break;
-        case '0': action = CMD_ZOOM_RESET; break;
-        default: break;
-        }
         if (!action && vk >= '1' && vk <= '9' && !shift) {
             auto vis = VisibleTabIndices();
             if (!vis.empty()) {
@@ -2752,16 +3006,8 @@ static bool DispatchShortcut(UINT vk, bool ctrl, bool shift, bool alt, bool from
                 }
             }
         }
-    } else if (ctrl && alt) {
-        if (vk == 'L') action = CMD_PASSWORDS;
-        else if (vk == 'N') action = CMD_SPLIT_TOGGLE;
-    } else if (alt && !ctrl) {
-        if (vk == VK_LEFT) action = CMD_BACK;
-        else if (vk == VK_RIGHT) action = CMD_FWD;
-    } else if (!ctrl && !alt) {
-        if (vk == VK_F11) action = CMD_FULLSCREEN;
-        else if (vk == VK_F12) action = CMD_DEVTOOLS;
-        else if (vk == VK_BACK && g_prefs.keysBackspaceBack && !fromEdit && !fromWebView) action = CMD_BACK;
+    } else if (!ctrl && !alt && vk == VK_BACK && g_prefs.keysBackspaceBack && !fromEdit && !fromWebView) {
+        action = CMD_BACK;
     }
 
     if (!action) return false;
@@ -2791,7 +3037,7 @@ static void AttachHandlers(Tab* t) {
                 const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> ownedUri(uriRaw, CoTaskMemFree);
                 const std::wstring_view uri(uriRaw);
                 const std::wstring_view pageUrl(tab->url);
-                const auto& pageHost = tab->pageHost();
+                const auto& pageContainer = tab->pageHost();
 
                 ComPtr<ICoreWebView2HttpRequestHeaders> hdrs;
                 bool gotHdrs = SUCCEEDED(req->get_Headers(&hdrs)) && hdrs;
@@ -2804,7 +3050,7 @@ static void AttachHandlers(Tab* t) {
                         hdrs->RemoveHeader(L"Cookie");
                     }
                 }
-                if (g_prefs.shieldEnabled && !g_prefs.isShieldPaused(pageHost) && g_shield.shouldBlock(uri, pageHost)) {
+                if (g_prefs.shieldEnabled && !g_prefs.isShieldPaused(pageContainer) && g_shield.shouldBlock(uri, pageContainer)) {
                     ComPtr<ICoreWebView2WebResourceResponse> resp;
                     if (g_env && SUCCEEDED(g_env->CreateWebResourceResponse(nullptr, 403, L"Blocked", L"", &resp)) && resp) {
                         args->put_Response(resp.Get());
@@ -2953,6 +3199,9 @@ static void AttachHandlers(Tab* t) {
                     const field=document.querySelector('#railSearch'), icon=field?.parentElement.querySelector('svg');
                     const style=field && getComputedStyle(field);
                     return {origin:location.origin,page:document.querySelector('.page-title')?.textContent,
+                        bindings:document.querySelectorAll('[data-change="shortcut"]').length,
+                        swatches:document.querySelectorAll('.swatch').length,
+                        passwords:document.querySelectorAll('#rail [data-page="passwords"],#rail [data-route="passwords"]').length,
                         enable:!!document.querySelector('[data-rpc="loadExtension"]'),
                         versioned:new URL(location.href).searchParams.has('v'),
                         gap:icon && field.getBoundingClientRect().left + parseFloat(style.borderLeftWidth)
@@ -3130,7 +3379,7 @@ static void AttachHandlers(Tab* t) {
                     std::error_code ec;
                     if (fs::exists(destDir / suggestedName, ec)) {
                         std::wstring prompt = L"'" + suggestedName + L"' is already in your downloads folder.\n\nDownload it again?";
-                        if (MessageBoxW(g_hwnd, prompt.c_str(), L"Search", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON1) != IDYES) {
+                        if (MessageBoxW(g_hwnd, prompt.c_str(), L"SAPPION", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON1) != IDYES) {
                             args->put_Cancel(TRUE);
                             return S_OK;
                         }
@@ -3142,6 +3391,7 @@ static void AttachHandlers(Tab* t) {
                     std::wstring referer = tab && !tab->isInternal ? tab->url : L"";
                     int64_t dmId = g_downloadManager->enqueue(uri, destDir, suggestedName, L"", L"", referer, isPriv);
                     if (dmId > 0) {
+                        TrackRecent(dmId, isPriv);
                         args->put_Cancel(TRUE);
                         g_chrome.downloadPulseTrigger++;
                         SetToast(L"Downloading " + (suggestedName.empty() ? search::HostOfUrl(uri) : suggestedName));
@@ -3153,6 +3403,7 @@ static void AttachHandlers(Tab* t) {
                 // Clean fallback to native WebView2 download (blob:/data:/auth)
                 search::DownloadEntry e;
                 e.id = (int)g_nextFallbackDownloadId++;
+                TrackRecent(e.id, isPriv);
                 if (!g_prefs.downloadsDir.empty() && !suggestedName.empty()) {
                     std::wstring full = (destDir / suggestedName).wstring();
                     args->put_ResultFilePath(full.c_str());
@@ -3338,6 +3589,12 @@ static void FailTab(Tab* t, HRESULT hr) {
 static void EnsureTabWebView(Tab* t) {
     if (!t || g_closing || t->started || (!t->popup && !t->prepareRequested && (t->url.empty() || t->url == L"about:blank"))) return;
     if (!g_envReady) { t->prepareRequested = true; EnsureEnvironment(); return; }
+    // Clip an owned container, never WebView2's internal child windows.
+    if (!t->pageContainer) {
+        t->pageContainer = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+                                      0, 0, 1, 1, g_hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
+        if (!t->pageContainer) { FailTab(t, HRESULT_FROM_WIN32(GetLastError())); return; }
+    }
     t->started = true;
     t->prepareRequested = false;
     t->discarded = false;
@@ -3415,10 +3672,10 @@ static void EnsureTabWebView(Tab* t) {
     if (SUCCEEDED(hr) && opts) hr = opts->put_IsInPrivateModeEnabled(t->isPrivate ? TRUE : FALSE);
     if (SUCCEEDED(hr) && opts) {
         hr = env10->CreateCoreWebView2ControllerWithOptions(
-            g_hwnd, opts.Get(), Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(created).Get());
+            t->pageContainer, opts.Get(), Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(created).Get());
     } else if (profName == L"Default" && !t->isPrivate && !t->popup) {
         hr = g_env->CreateCoreWebView2Controller(
-            g_hwnd, Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(created).Get());
+            t->pageContainer, Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(created).Get());
     }
     if (FAILED(hr)) FailTab(t, hr);
 }
@@ -3693,6 +3950,8 @@ static void CloseTab(int idx) {
 }
 
 static void SelectTab(int idx) {
+    StopVoice();
+    overlay::HideHint();
     if (idx < 0 || idx >= (int)g_tabs.size()) return;
     HidePopupOverlay();
     if (idx != g_active && g_fullscreen) SetFullscreen(false);
@@ -3765,6 +4024,8 @@ static void OpenInternalPage(const std::wstring& route, const std::wstring& page
 }
 
 static void NavigateActive(const std::wstring& raw) {
+    StopVoice();
+    overlay::HideHint();
     if (g_bench) return;
     Tab* t = ActiveTab();
     if (!t) return;
@@ -3777,6 +4038,8 @@ static void NavigateActive(const std::wstring& raw) {
     if (raw == L"fwd:") { if (t->webview) t->webview->GoForward(); return; }
     std::wstring target = search::NormalizeAddress(raw, g_prefs.searchEngine, g_prefs.searchCustom, g_prefs.privacyHttpsFirst, g_permissions.listHttpAllowedHosts());
     g_addrEditing = false;
+    t->centerDraft.clear();
+    t->addressDraft.clear();
     HideSuggestOverlay();
     if (search::IsInternalUrl(target)) {
         std::wstring route, page;
@@ -3897,12 +4160,12 @@ static void LoadExtensionInteractive(int id, bool turnOff) {
             return;
         }
         g_extensionsEnabled = false;
-        HydrateInternalTab(FindTab(id), g_envExtensionsActive ? L"Restart Search to turn off extensions" : L"Extensions off");
+        HydrateInternalTab(FindTab(id), g_envExtensionsActive ? L"Restart SAPPION to turn off extensions" : L"Extensions off");
         return;
     }
     if (!g_envExtensionsActive || !g_extensionsEnabled) {
         if (!g_extensionsEnabled) {
-            if (MessageBoxW(g_hwnd, L"Enable WebView2 extension support after restarting Search?\n\n"
+            if (MessageBoxW(g_hwnd, L"Enable WebView2 extension support after restarting SAPPION?\n\n"
                     L"Previously installed extensions in your normal profiles may run again. "
                     L"Only load extensions from sources you trust.", L"Enable extensions",
                     MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) != IDYES || !ExtensionsPage(id)) return;
@@ -3911,7 +4174,7 @@ static void LoadExtensionInteractive(int id, bool turnOff) {
             }
             g_extensionsEnabled = true;
         }
-        HydrateInternalTab(FindTab(id), g_envExtensionsActive ? L"Extensions will stay enabled" : L"Restart Search to enable extensions");
+        HydrateInternalTab(FindTab(id), g_envExtensionsActive ? L"Extensions will stay enabled" : L"Restart SAPPION to enable extensions");
         return;
     }
     wchar_t path[32768]{};
@@ -3974,8 +4237,6 @@ static void ShowBrowserMenu(POINT screenPt) {
         {CMD_EXTENSIONS, L"Extensions", L""},
         {CMD_IMPORT, L"Bring Things Over…", L""},
         {0, L"", L"", false, true, true},
-        {CMD_TOGGLE_PASSWORD_SAVE, L"Save passwords in Search", L"", g_prefs.passwordsSave},
-        {CMD_HELLO_TEST, L"Windows Hello diagnostics", L""},
         {CMD_SETTINGS, L"Settings", L"Ctrl+,"},
     };
     overlay::ShowPopupMenuAt(screenPt, true, std::move(items));
@@ -3987,7 +4248,7 @@ static void ShowSiteCardMenu(POINT screenPt) {
     std::wstring host = search::HostOfUrl(t->url);
     bool isBlank = t->url.empty() || t->url == L"about:blank";
     bool paused = g_prefs.isShieldPaused(host);
-    std::wstring secLabel = t->isInternal ? L"Search internal page"
+    std::wstring secLabel = t->isInternal ? L"SAPPION internal page"
         : isBlank ? L"New tab"
         : t->url.starts_with(L"https://") ? L"Connection is secure (HTTPS)"
         : t->url.starts_with(L"http://") ? L"Connection is not secure (HTTP)"
@@ -4135,7 +4396,7 @@ static void OnPopupCommand(int cmdId, int ctxTabId, const std::wstring& ctxGroup
         break;
     case CMD_POPUP_GRP_NEW_TAB:
         CreateTab(false, L"about:blank", nullptr, nullptr, false, L"", ctxGroupId);
-        BeginAddressEdit(true);
+        BeginAddressEdit(true, true);
         break;
     case CMD_POPUP_GRP_RENAME:
         if (auto* g = g_tabGroups.findById(ctxGroupId)) {
@@ -4198,9 +4459,14 @@ static std::string BenchMemoryJson() {
         ",\"privateWorkingSetBytes\":" + (counted > 0 ? std::to_string(privateWS) : "null") + "}";
 }
 
-static void CaptureBlankShell() {
+#if defined(SEARCH_BENCH)
+static void CaptureBlankShell(HWND target, const wchar_t* suffix);
+#include "../tests/chrome_checks.h"
+#endif
+
+static void CaptureBlankShell(HWND target, const wchar_t* suffix) {
     if (!g_bench || !g_blankBench || !g_captureShell || g_env) return;
-    RECT r{}; GetClientRect(g_hwnd, &r);
+    RECT r{}; GetClientRect(target, &r);
     int w = r.right, h = r.bottom; if (w <= 0 || h <= 0 || w > 8192 || h > 8192) return;
     BITMAPINFO bi{}; bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     bi.bmiHeader.biWidth = w; bi.bmiHeader.biHeight = -h; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
@@ -4208,10 +4474,10 @@ static void CaptureBlankShell() {
     HBITMAP image = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &data, nullptr, 0);
     if (image && data) {
         auto old = SelectObject(dc, image);
-        if (PrintWindow(g_hwnd, dc, PW_CLIENTONLY | 2)) {
+        if (PrintWindow(target, dc, PW_CLIENTONLY | 2)) {
             BITMAPFILEHEADER head{}; head.bfType = 0x4D42; head.bfOffBits = sizeof(head) + sizeof(BITMAPINFOHEADER);
             head.bfSize = head.bfOffBits + w * h * 4;
-            FILE* f = nullptr; std::wstring path = search::Utf8ToWide(g_benchOutPrefix) + L".bmp";
+            FILE* f = nullptr; std::wstring path = search::Utf8ToWide(g_benchOutPrefix) + suffix;
             if (_wfopen_s(&f, path.c_str(), L"wb") == 0 && f) {
                 fwrite(&head, sizeof(head), 1, f); fwrite(&bi.bmiHeader, sizeof(BITMAPINFOHEADER), 1, f);
                 fwrite(data, 4, (size_t)w * h, f); fclose(f);
@@ -4250,7 +4516,7 @@ static void BenchFinish(int code) {
             std::fclose(f);
         }
     }
-    CaptureBlankShell();
+    CaptureBlankShell(g_hwnd, L".bmp");
     KillTimer(g_hwnd, kTimerBenchDeadline); KillTimer(g_hwnd, kTimerBenchHold);
     PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
 }
@@ -4258,12 +4524,15 @@ static void BenchFinish(int code) {
 // ------------------------------------------------------------------ Subclassed EDIT controls
 static LRESULT CALLBACK EditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     WNDPROC orig = (hwnd == g_addrEdit) ? g_origAddrProc : g_origFindProc;
-    if (msg == WM_KEYDOWN) {
+    if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
         const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
         const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
         const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
         if (wp == VK_ESCAPE) {
-            if (hwnd == g_addrEdit) EndAddressEdit();
+            if (hwnd == g_addrEdit) {
+                if (auto* t = ActiveTab()) (g_centerEditing ? t->centerDraft : t->addressDraft).clear();
+                EndAddressEdit();
+            }
             else CloseFindBar();
             return 0;
         }
@@ -4281,13 +4550,12 @@ static LRESULT CALLBACK EditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
         }
         // Unified shortcut handler respects AltGr (ctrl && alt)!
-        if (!(ctrl && alt) && DispatchShortcut((UINT)wp, ctrl, shift, alt, true, false)) return 0;
+        if (DispatchShortcut((UINT)wp, ctrl, shift, alt, true, false)) return 0;
     }
     if (msg == WM_CHAR && wp == VK_RETURN) {
         if (hwnd == g_addrEdit) {
             if (overlay::g_sug.visible && !g_suggestItems.empty() && overlay::g_sug.selected >= 0 &&
                 overlay::g_sug.selected < (int)g_suggestItems.size()) {
-                wchar_t buf[1024]{}; GetWindowTextW(hwnd, buf, 1024);
                 // If user typed something matching top suggestion or navigated list, execute it
                 ExecuteSuggestion(overlay::g_sug.selected);
             } else {
@@ -4344,8 +4612,8 @@ static void HandleCommand(UINT id) {
         if (t && t->loading && t->webview) t->webview->Stop();
         else NavigateActive(L"reload:");
         break;
-    case CMD_NEW_TAB: CreateTab(false, L"about:blank"); BeginAddressEdit(true); break;
-    case CMD_NEW_PRIVATE: CreateTab(true, L"about:blank"); BeginAddressEdit(true); break;
+    case CMD_NEW_TAB: CreateTab(false, L"about:blank"); BeginAddressEdit(true, true); break;
+    case CMD_NEW_PRIVATE: CreateTab(true, L"about:blank"); BeginAddressEdit(true, true); break;
     case CMD_CLOSE_TAB: CloseTab(g_active); break;
     case CMD_REOPEN_TAB:
         if (!g_archive.empty()) {
@@ -4354,7 +4622,7 @@ static void HandleCommand(UINT id) {
             CreateTab(false, a.url, nullptr, nullptr, false, a.title, a.groupId);
         }
         break;
-    case CMD_FOCUS_ADDR: BeginAddressEdit(true); break;
+    case CMD_FOCUS_ADDR: BeginAddressEdit(true, g_fullscreen && g_chrome.activeIsBlank); break;
     case CMD_FIND:
         g_chrome.findVisible = true;
         SyncChromeAndLayout();
@@ -4409,7 +4677,7 @@ static void HandleCommand(UINT id) {
     case CMD_HISTORY: OpenInternalPage(L"history"); break;
     case CMD_BOOKMARKS: OpenInternalPage(L"bookmarks"); break;
     case CMD_DOWNLOADS: OpenInternalPage(L"downloads"); break;
-    case CMD_PASSWORDS: OpenInternalPage(L"passwords"); break;
+    case CMD_PASSWORDS: OpenInternalPage(L"settings", L"passwords"); break;
     case CMD_IMPORT: OpenInternalPage(L"import"); break;
     case CMD_ARCHIVE: OpenInternalPage(L"archive"); break;
     case CMD_DUPLICATE_TAB: if (t) CreateTab(t->isPrivate, t->url, nullptr, nullptr, false, t->title, t->groupId); break;
@@ -4452,7 +4720,7 @@ static void HandleCommand(UINT id) {
         if (t && t->webview) {
             if (g_downloadManager && search::DownloadManager::canHandleUrl(t->url, L"GET")) {
                 fs::path destDir = g_prefs.downloadsDir.empty() ? DefaultDownloadsDir() : fs::path(g_prefs.downloadsDir);
-                g_downloadManager->enqueue(t->url, destDir, L"", L"", L"", t->url, t->isPrivate);
+                TrackRecent(g_downloadManager->enqueue(t->url, destDir, L"", L"", L"", t->url, t->isPrivate), t->isPrivate);
                 SetToast(L"Saving PDF to Downloads…");
             } else {
                 ComPtr<ICoreWebView2_16> w16;
@@ -4470,12 +4738,6 @@ static void HandleCommand(UINT id) {
         SyncChromeAndLayout();
         if (g_chrome.showQuick) SetFocus(g_hwnd);
         KickAnimation();
-        break;
-    case CMD_HELLO_TEST: CreateTab(false, kHelloUrl); break;
-    case CMD_TOGGLE_PASSWORD_SAVE:
-        g_prefs.passwordsSave = !g_prefs.passwordsSave;
-        SavePrefs(); if (!ApplyAllTabsSettings()) break;
-        SetToast(g_prefs.passwordsSave ? L"Password saving on (all normal tabs)" : L"Password saving off");
         break;
     case CMD_PIN_ACTIVE: if (t) { t->pinned = !t->pinned; ScheduleSessionSave(); SyncChromeAndLayout(); } break;
     case CMD_MUTE_ACTIVE:
@@ -4622,6 +4884,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_framePacer.attach(hwnd, kTimerAnim);
         g_addrEdit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL,
                                      0, 0, 100, 22, hwnd, (HMENU)(INT_PTR)3010, GetModuleHandleW(nullptr), nullptr);
+        SendMessageW(g_addrEdit, EM_SETLIMITTEXT, 4095, 0);
+        SendMessageW(g_addrEdit, EM_SETLIMITTEXT, 4095, 0);
         SendMessageW(g_addrEdit, EM_SETCUEBANNER, TRUE, (LPARAM)L"Search or enter address");
         SendMessageW(g_addrEdit, WM_SETFONT, (WPARAM)g_editFont, TRUE);
         g_findEdit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL,
@@ -4632,12 +4896,24 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_origFindProc = (WNDPROC)SetWindowLongPtrW(g_findEdit, GWLP_WNDPROC, (LONG_PTR)EditProc);
         return 0;
     }
-    case WM_SIZE:
-        if (wp == SIZE_MINIMIZED) return 0; // SIZE_MINIMIZED guard!
+    case WM_SIZE: {
+        overlay::HideHint();
+        if (wp == SIZE_MINIMIZED) { StopVoice(); return 0; } // SIZE_MINIMIZED guard!
+        const DWORD corner = wp == SIZE_MAXIMIZED || g_fullscreen ? 1 : 2;
+        DwmSetWindowAttribute(hwnd, 33, &corner, sizeof(corner));
         g_renderer.resize(LOWORD(lp), HIWORD(lp));
         SyncChromeAndLayout();
         return 0;
+    }
+    case WM_ACTIVATE:
+        if (LOWORD(wp) == WA_INACTIVE) { StopVoice(); overlay::HideHint(); }
+        break;
+    case WM_ACTIVATEAPP:
+        if (!wp) { StopVoice(); overlay::HideHint(); }
+        break;
+    case WM_APP_VOICE: VoiceEvent(); return 0;
     case WM_MOVE:
+        overlay::HideHint();
         if (g_addrEditing && overlay::g_sug.visible) PositionSuggestOverlay();
         return 0;
     case WM_NCCALCSIZE:
@@ -4731,7 +5007,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         break;
     }
     case WM_MOUSEMOVE: {
-        if (g_bench) return 0;
+        if (g_bench && !g_testInput) return 0;
         if (!g_mouseTracked) {
             TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
             g_mouseTracked = !!TrackMouseEvent(&tme);
@@ -4765,6 +5041,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         auto hit = g_renderer.hitTest(x, y);
         bool thumbHov = (hit.kind == search_chrome::HitKind::TabScrollThumb);
         if (hit.kind != g_chrome.hoverKind || hit.index != g_chrome.hoverIndex || thumbHov != g_chrome.scrollBarHovered) {
+            overlay::HideHint();
+            if (hit.kind != search_chrome::HitKind::None) {
+                overlay::hintHit = hit;
+                SetTimer(hwnd, kTimerHover, 350, nullptr);
+            }
             g_chrome.hoverKind = hit.kind;
             g_chrome.hoverIndex = hit.index;
             g_chrome.scrollBarHovered = thumbHov;
@@ -4774,6 +5055,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_MOUSELEAVE:
+        overlay::HideHint();
         g_mouseTracked = false;
         g_chrome.hoverKind = search_chrome::HitKind::None;
         g_chrome.hoverIndex = -1;
@@ -4822,11 +5104,17 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         break;
     }
     case WM_LBUTTONDOWN: {
-        if (g_bench) return 0;
+        if (g_bench && !g_testInput) return 0;
+        overlay::HideHint();
         g_chrome.pressed = true;
         float x = ToDip(GET_X_LPARAM(lp)), y = ToDip(GET_Y_LPARAM(lp));
         auto hit = g_renderer.hitTest(x, y);
         using HK = search_chrome::HitKind;
+        if (hit.kind == HK::VoiceInput) {
+            if (g_chrome.listening) StopVoice(); else StartVoice();
+            return 0;
+        }
+        StopVoice();
         if (hit.kind == HK::SideResizeEdge) { g_draggingSide = true; SetCapture(hwnd); return 0; }
         if (hit.kind == HK::SplitDivider) { g_draggingSplit = true; SetCapture(hwnd); return 0; }
         if (hit.kind == HK::TabScrollThumb) { g_draggingThumb = true; g_dragThumbOffset = y - hit.rc.top; SetCapture(hwnd); return 0; }
@@ -4860,8 +5148,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_suppressAddrKillFocus = true;
             HandleCommand(CMD_BOOKMARK_PAGE);
             g_suppressAddrKillFocus = false;
+        } else if (hit.kind == HK::HomeLink && hit.index >= 0 && (size_t)hit.index < g_prefs.homeLinks.size()) {
+            NavigateActive(g_prefs.homeLinks[hit.index].url);
         } else if (hit.kind == HK::AddrPill || hit.kind == HK::BlankOmnibox) {
-            BeginAddressEdit(true);
+            BeginAddressEdit(hit.kind == HK::AddrPill, hit.kind == HK::BlankOmnibox);
         } else if (hit.kind == HK::Tab || hit.kind == HK::PinTab) {
             if (hit.index >= 0 && hit.index < (int)g_chrome.tabs.size()) {
                 int realIdx = FindTabIndex(g_chrome.tabs[hit.index].id);
@@ -4980,10 +5270,14 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_TIMER:
+        if (wp == kTimerVoice) { StopVoice(); return 0; }
+        if (wp == kTimerHover) { overlay::ShowHint(); return 0; }
         if (wp == kTimerAnim) {
             g_framePacer.beginFrame();
             if (g_chromeDirty) RebuildChromeState();
+            float fold = g_renderer.animatedFoldOpenFactor();
             bool more = g_renderer.tickAnimation(GetTickCount64(), g_prefs, g_chrome);
+            if (fold != g_renderer.animatedFoldOpenFactor()) SyncChromeAndLayout();
             g_framePacer.endFrame(more); // IMMEDIATELY KillTimer when more == false!
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
@@ -5001,6 +5295,32 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == kTimerPickerPoll) { PollElementPickers(); return 0; }
         if (wp == kTimerLifecycleSweep) { RunLifecycleSweep(); return 0; }
         return 0;
+    case WM_APP_CLEAR_PASSWORDS: {
+        auto allowed = [id = (int)wp]() {
+            auto* tab = ActiveTab();
+            return !g_bench && tab && tab->id == id && TrustedInternalTab(tab) &&
+                   tab->internalRoute == L"settings" && tab->internalPage == L"passwords";
+        };
+        if (!allowed() || !g_profiles.active()) return 0;
+        auto profileId = g_profiles.activeProfileId;
+        auto question = L"Permanently remove all saved passwords from the SAPPION profile " +
+            g_profiles.active()->name + L"? This cannot be undone.";
+        if (MessageBoxW(hwnd, question.c_str(), L"Remove saved passwords",
+                        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES ||
+            !allowed() || profileId != g_profiles.activeProfileId) return 0;
+        WithNormalProfile((int)wp, [id = (int)wp](NormalProfile lease) {
+            auto done = [id, lease](HRESULT result) -> HRESULT {
+                if (auto* tab = FindTab(id)) HydrateInternalTab(tab, SUCCEEDED(result)
+                    ? L"Saved passwords removed" : L"Could not remove saved passwords");
+                return S_OK;
+            };
+            ComPtr<ICoreWebView2Profile2> profile;
+            if (!lease || FAILED(lease->profile.As(&profile)) ||
+                FAILED(profile->ClearBrowsingData(COREWEBVIEW2_BROWSING_DATA_KINDS_PASSWORD_AUTOSAVE,
+                    Callback<ICoreWebView2ClearBrowsingDataCompletedHandler>(done).Get()))) done(E_FAIL);
+        });
+        return 0;
+    }
     case WM_APP_EXT_LOADED:
         LoadExtensionInteractive(static_cast<int>(wp), lp != 0);
         return 0;
@@ -5012,6 +5332,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_APP_DOWNLOAD_TICK:
         if (!g_closing) {
+            if (!overlay::hintRefreshPending && overlay::DownloadsHint() && IsWindowVisible(overlay::hint.hwnd))
+                overlay::hintRefreshPending = SetTimer(hwnd, kTimerHover, 125, nullptr) != 0;
             RefreshVisibleInternalTabs(L"downloads");
             MarkChromeDirty();
         }
@@ -5028,6 +5350,14 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_COMMAND:
+        if ((HWND)lp == g_addrEdit && HIWORD(wp) == EN_CHANGE && g_addrEditing && !g_settingEditorText) {
+            if (auto* tab = ActiveTab()) {
+                wchar_t draft[4096]{};
+                GetWindowTextW(g_addrEdit, draft, (int)std::size(draft));
+                (g_centerEditing ? tab->centerDraft : tab->addressDraft) = draft;
+            }
+            return 0;
+        }
         if (!g_bench) HandleCommand(LOWORD(wp));
         return 0;
     case WM_ENDSESSION:
@@ -5046,7 +5376,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             int nonBlank = 0;
             for (const auto& t : g_tabs) if (!t->url.empty() && t->url != L"about:blank") ++nonBlank;
             if (nonBlank > 1) {
-                int r = MessageBoxW(hwnd, L"Close Search and all open tabs?", L"Confirm quit",
+                int r = MessageBoxW(hwnd, L"Close SAPPION and all open tabs?", L"Confirm quit",
                                     MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON1);
                 if (r != IDYES) return 0;
             }
@@ -5054,6 +5384,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         DestroyWindow(hwnd);
         return 0;
     case WM_DESTROY: {
+        StopVoice();
+        overlay::HideHint();
         // Strict shutdown order (fixes exit tail & dangling async callbacks!)
         g_closing = true;
         g_framePacer.stop();
@@ -5149,6 +5481,8 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int) {
                 g_bench = true; g_benchUrl = argv[i + 1]; g_benchOutPrefix = search::WideToUtf8(argv[i + 2]); i += 2;
             } else if (wcscmp(argv[i], L"--blank-bench") == 0 && i + 1 < argc) {
                 g_bench = true; g_blankBench = true; g_benchOutPrefix = search::WideToUtf8(argv[++i]);
+            } else if (wcscmp(argv[i], L"--check-chrome") == 0) {
+                g_checkChrome = true;
             } else if (wcscmp(argv[i], L"--capture-shell") == 0) {
                 g_captureShell = true;
             } else if (wcscmp(argv[i], L"--top-layout") == 0) {
@@ -5213,7 +5547,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int) {
     wc.hInstance = hinst;
     wc.lpszClassName = L"SearchWindow";
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.hIcon = LoadIconW(hinst, MAKEINTRESOURCEW(101));
+    wc.hIcon = LoadIconW(hinst, MAKEINTRESOURCEW(1));
     RegisterClassW(&wc);
 
     int wx = CW_USEDEFAULT, wy = CW_USEDEFAULT, ww = 1280, wh = 820;
@@ -5222,10 +5556,10 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int) {
 
     // Frameless (Comet-style): no OS caption bar; the tab strip carries our
     // own caption buttons and drag zones (see WM_NCHITTEST). WS_THICKFRAME
-    // keeps system resize; the 1px DWM frame extension keeps the shadow.
+    // keeps native resizing. Avoid a glass strip inside the client area.
     g_hwnd = CreateWindowExW(
         g_bench ? WS_EX_NOACTIVATE : 0, wc.lpszClassName,
-        g_bench ? L"Search automated benchmark" : L"Search",
+        g_bench ? L"SAPPION automated benchmark" : L"SAPPION",
         WS_POPUP | WS_THICKFRAME | WS_CLIPCHILDREN | (g_bench ? WS_DISABLED : 0),
         wx, wy, ww, wh, nullptr, nullptr, hinst, nullptr);
     if (!g_hwnd) {
@@ -5234,9 +5568,9 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int) {
         return 7;
     }
     {
-        MARGINS frame{1, 1, 1, 1};
+        MARGINS frame{};
         DwmExtendFrameIntoClientArea(g_hwnd, &frame);
-        int cornerPref = 2; // DWMWCP_ROUND (Windows 11; ignored on Windows 10)
+        int cornerPref = 2; // Rounded only while restored.
         DwmSetWindowAttribute(g_hwnd, 33, &cornerPref, sizeof(cornerPref));
         COLORREF noBorder = 0xFFFFFFFE; // DWM_BORDER_COLOR_NONE
         DwmSetWindowAttribute(g_hwnd, 34, &noBorder, sizeof(noBorder));
@@ -5258,6 +5592,9 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int) {
             }
             SelectTab((int)g_tabs.size() - 1);
             g_tabsCreatedMs = MsSinceStart();
+#if defined(SEARCH_BENCH)
+            if (g_checkChrome) RunChromeChecks();
+#endif
             SetTimer(g_hwnd, kTimerBenchHold, g_holdMs ? g_holdMs : 1000, nullptr);
         } else {
             g_benchDeadlineTick = GetTickCount64() + 30000;
@@ -5275,6 +5612,10 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int) {
             BenchFinish(5);
         }
         // Quick Switcher live keyboard capture & filter (BUG-27 fix!)
+        if (g_chrome.listening && (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN)) {
+            StopVoice();
+            if (msg.wParam == VK_ESCAPE) continue;
+        }
         if (!g_bench && g_chrome.showQuick) {
             if (msg.message == WM_KEYDOWN) {
                 if (msg.wParam == VK_ESCAPE) { g_chrome.showQuick = false; SyncChromeAndLayout(); continue; }
@@ -5304,7 +5645,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int) {
                 continue;
             }
         }
-        if (!g_bench && msg.message == WM_KEYDOWN && msg.hwnd != g_addrEdit && msg.hwnd != g_findEdit &&
+        if (!g_bench && (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) && msg.hwnd != g_addrEdit && msg.hwnd != g_findEdit &&
             msg.hwnd != overlay::g_pop.d2d.hwnd) {
             const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
             const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
@@ -5314,7 +5655,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int) {
         // Instant type-to-search on blank tab
         if (!g_bench && msg.message == WM_CHAR && msg.hwnd == g_hwnd && !g_addrEditing && !g_chrome.showQuick &&
             g_chrome.activeIsBlank && msg.wParam >= 32 && !(GetKeyState(VK_CONTROL) & 0x8000) && !(GetKeyState(VK_MENU) & 0x8000)) {
-            BeginAddressEdit(true);
+            BeginAddressEdit(true, true);
             wchar_t ch[2] = {(wchar_t)msg.wParam, 0};
             SetWindowTextW(g_addrEdit, ch);
             SendMessageW(g_addrEdit, EM_SETSEL, 1, 1);

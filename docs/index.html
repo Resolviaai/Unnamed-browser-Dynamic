@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Search by Office Commun — Dynamic for macOS, Windows &amp; Linux</title>
-<meta name="description" content="Search, by Office Commun, continued as Dynamic for macOS, Windows and Linux. Native engines, speed and low memory first, no telemetry. Build from source today; downloads appear here when a release is published.">
+<title>SAPPION for macOS, Windows &amp; Linux</title>
+<meta name="description" content="SAPPION for macOS, Windows and Linux. Native engines, speed and low memory first, no telemetry. Build from source today; downloads appear here when a release is published.">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0e1013">
 <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f7f9">
@@ -16,15 +16,15 @@
 
 <header class="site-header">
   <div class="wrap header-in">
-    <a class="brand" href="#top" aria-label="Search by Office Commun — back to top">
+    <a class="brand" href="https://sappion.com/" aria-label="SAPPION homepage">
       <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="3"></rect><path d="M3 9h18M6.5 6.5h.01M9.5 6.5h.01"></path></svg>
-      <span class="brand-name">Search</span>
+      <span class="brand-name">SAPPION</span>
       <span class="brand-sub">by Office Commun</span>
-      <span class="brand-tag">Dynamic</span>
+      <span class="brand-tag">Browser</span>
     </a>
     <nav class="main-nav" aria-label="Primary">
       <a href="#download">Download</a>
-      <a href="#why">Why Dynamic</a>
+      <a href="#why">Why SAPPION</a>
       <a href="#build">Build</a>
       <a href="#faq">FAQ</a>
       <a href="https://github.com/Resolviaai/Unnamed-browser-Dynamic" target="_blank" rel="noopener noreferrer">GitHub</a>
@@ -40,7 +40,7 @@
   <section class="hero wrap" id="top" aria-labelledby="page-title">
     <p class="pill"><span class="dot" aria-hidden="true"></span><span id="meta-version">v1.0.31 · Experimental · 233c70e</span></p>
     <h1 id="page-title">The quiet browser for every desktop.</h1>
-    <p class="lead">Search by Office Commun, continued as Dynamic for macOS, Windows and Linux. It runs on the web engine each system already ships, keeps memory and CPU low, and sends no telemetry — just the page.</p>
+    <p class="lead">SAPPION for macOS, Windows and Linux. It runs on the web engine each system already ships, keeps memory and CPU low, and sends no telemetry — just the page.</p>
     <div class="hero-actions">
       <a id="primary-cta" class="btn primary" href="#download"><span id="primary-cta-label">Choose your system</span><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 5v14M19 12l-7 7-7-7"></path></svg></a>
       <a class="btn ghost" href="https://github.com/Resolviaai/Unnamed-browser-Dynamic" target="_blank" rel="noopener noreferrer">View on GitHub</a>
@@ -80,7 +80,7 @@
         </div>
         <p class="os-badge" data-os-badge hidden>For your device</p>
         <p class="engine">C++20 · Win32 · Direct2D · WebView2</p>
-        <p class="card-body" data-note>The recovered C++20 port. It shares the privacy core with Linux and builds today with MSVC plus the WebView2 SDK — <code>windows\build.ps1</code> produces <code>windows\build\Search.exe</code>.</p>
+        <p class="card-body" data-note>The recovered C++20 port. It shares the privacy core with Linux and builds today with MSVC plus the WebView2 SDK — <code>windows\build.ps1</code> produces <code>windows\build\SAPPION.exe</code>.</p>
         <a class="btn secondary block" data-download href="#build-windows">Build instructions</a>
         <div class="cmd">
           <div class="cmd-head"><span>Build command</span><button class="copy-btn" type="button" data-copy="cmd-windows-card" aria-label="Copy the Windows build command">Copy</button></div>
@@ -110,7 +110,7 @@ cmake --build build/linux --parallel 2</code></pre>
 
   <section id="why" class="section wrap" aria-labelledby="why-h">
     <div class="section-head">
-      <p class="eyebrow">Why Dynamic</p>
+      <p class="eyebrow">Why SAPPION</p>
       <h2 id="why-h">Fewer features. Better priorities.</h2>
       <p>The project&rsquo;s order is speed, low RAM and CPU, stability, then everything else.</p>
     </div>
@@ -148,7 +148,7 @@ cmake --build build/linux --parallel 2</code></pre>
       <div class="code-card" id="build-windows">
         <div class="code-head"><h3>Windows 11 x64</h3><button class="copy-btn" type="button" data-copy="cmd-windows" aria-label="Copy the Windows build command">Copy</button></div>
         <pre id="cmd-windows"><code>.\windows\build.ps1</code></pre>
-        <p class="code-note">In PowerShell. Requires Visual Studio 2022 C++ tools, the Windows SDK and the WebView2 SDK 1.0.4443.33. Produces <code>windows\build\Search.exe</code>.</p>
+        <p class="code-note">In PowerShell. Requires Visual Studio 2022 C++ tools, the Windows SDK and the WebView2 SDK 1.0.4443.33. Produces <code>windows\build\SAPPION.exe</code>.</p>
       </div>
       <div class="code-card" id="build-macos">
         <div class="code-head"><h3>macOS 14+</h3><button class="copy-btn" type="button" data-copy="cmd-macos" aria-label="Copy the macOS build commands">Copy</button></div>
@@ -184,15 +184,15 @@ ctest --test-dir build/linux --output-on-failure
       </details>
       <details>
         <summary>What data leaves my device?</summary>
-        <p>Dynamic&rsquo;s Windows and Linux builds have no telemetry, no analytics and no account sync of browsing data. The macOS original also has none of those; its optional iCloud sync is end-to-end encrypted in your own iCloud and covers tabs, pins, spaces and bookmarks — never passwords, history, cookies or private tabs. Search suggestions are off by default there.</p>
+        <p>SAPPION&rsquo;s Windows and Linux builds have no telemetry, no analytics and no account sync of browsing data. The macOS original also has none of those; its optional iCloud sync is end-to-end encrypted in your own iCloud and covers tabs, pins, spaces and bookmarks — never passwords, history, cookies or private tabs. Search suggestions are off by default there.</p>
       </details>
       <details>
         <summary>How do I verify a download?</summary>
-        <p>When a release binary is published, its card shows the SHA-256 from the release metadata. Compare it with <code>Get-FileHash .\Search.exe -Algorithm SHA256</code> on Windows or <code>sha256sum</code> on macOS/Linux before running anything.</p>
+        <p>When a release binary is published, its card shows the SHA-256 from the release metadata. Compare it with <code>Get-FileHash .\SAPPION.exe -Algorithm SHA256</code> on Windows or <code>sha256sum</code> on macOS/Linux before running anything.</p>
       </details>
       <details>
-        <summary>Why &ldquo;Search&rdquo; and &ldquo;Dynamic&rdquo;?</summary>
-        <p>Search is Office Commun&rsquo;s Mac browser. Dynamic is the continuation that carries it to Windows and Linux while preserving the original Swift source. The code is MIT-licensed (see LICENSE); &ldquo;Search&rdquo; and the app icon belong to Office Commun, so rename a fork before distributing it.</p>
+        <summary>Why &ldquo;Search&rdquo; and &ldquo;SAPPION&rdquo;?</summary>
+        <p>Search is Office Commun&rsquo;s Mac browser. <a href="https://sappion.com/">SAPPION</a> is the continuation that carries it to Windows and Linux while preserving the original Swift source. The code is MIT-licensed (see LICENSE); &ldquo;Search&rdquo; and the app icon belong to Office Commun, so rename a fork before distributing it.</p>
       </details>
     </div>
   </section>
@@ -200,7 +200,7 @@ ctest --test-dir build/linux --output-on-failure
 
 <footer class="site-footer">
   <div class="wrap footer-in">
-    <p>Search by Office Commun · Dynamic for Windows &amp; Linux · MIT License — see <a href="https://github.com/Resolviaai/Unnamed-browser-Dynamic/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">LICENSE</a>. Third-party notices are preserved in the repository.</p>
+    <p>Search by Office Commun · SAPPION for Windows &amp; Linux · MIT License — see <a href="https://github.com/Resolviaai/Unnamed-browser-Dynamic/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">LICENSE</a>. Third-party notices are preserved in the repository.</p>
     <nav class="footer-nav" aria-label="Footer">
       <a href="https://github.com/Resolviaai/Unnamed-browser-Dynamic" target="_blank" rel="noopener noreferrer">GitHub repository</a>
       <a href="https://github.com/Resolviaai/Unnamed-browser-Dynamic/releases" target="_blank" rel="noopener noreferrer">Releases</a>

@@ -11,7 +11,7 @@ namespace {
 using dynamic_browser::allow_navigation;
 namespace tokens = dynamic_browser::tokens;
 constexpr auto app_id = "org.dynamicbrowser.Browser";
-constexpr auto name = "Unnamed browser(Dynamic)";
+constexpr auto name = "SAPPION";
 struct Browser {
     GtkApplication* app{};
     GtkWindow* window{};
@@ -273,7 +273,7 @@ Browser* create_window(GtkApplication* app, bool isolated, const std::string& ur
     b->isolated = isolated;
     b->window = GTK_WINDOW(gtk_application_window_new(app));
     g_object_set_data_full(G_OBJECT(b->window),"browser",b,[](gpointer ptr){delete static_cast<Browser*>(ptr);});
-    gtk_window_set_title(b->window,isolated ? "Private — Unnamed browser(Dynamic)" : name);
+    gtk_window_set_title(b->window,isolated ? "Private — SAPPION" : name);
     gtk_window_set_default_size(b->window,1140,760);
     auto column = gtk_box_new(GTK_ORIENTATION_VERTICAL,0);
     gtk_window_set_child(b->window,column);

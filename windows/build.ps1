@@ -1,4 +1,4 @@
-# Release x64: Full Search for Windows (Direct2D/DirectWrite + WebView2) or core tests.
+# Release x64: SAPPION for Windows (Direct2D/DirectWrite + WebView2) or core tests.
 param(
     [switch]$CoreTests,
     [switch]$AllTests,
@@ -6,7 +6,7 @@ param(
     [switch]$Bench,
     [switch]$Prod,
     [string]$SdkPackage,
-    [ValidatePattern("^[A-Za-z0-9_-]+\.exe$")][string]$OutputName = "Search.exe"
+    [ValidatePattern("^[A-Za-z0-9_-]+\.exe$")][string]$OutputName = "SAPPION.exe"
 )
 $ErrorActionPreference = 'Stop'
 if ($Bench -and $Prod) { throw 'Choose either a benchmark build or a production build.' }

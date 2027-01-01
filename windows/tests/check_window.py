@@ -1,7 +1,7 @@
 """Exercise the real frameless window on an isolated blank benchmark profile."""
 import ctypes as ct
 from ctypes import wintypes as wt
-import subprocess, sys, tempfile, time
+import json, subprocess, sys, tempfile, time
 from pathlib import Path
 
 user = ct.WinDLL("user32", use_last_error=True)
@@ -29,6 +29,11 @@ def client_bounds(hwnd):
     return (origin.x, origin.y, origin.x + rect.right, origin.y + rect.bottom)
 
 def run(exe, folder, layout):
+    chrome=Path(folder)/'chrome.json'
+    subprocess.run([exe,'--blank-bench',str(chrome),'--check-chrome','--hold-ms','200',*layout],check=True,timeout=20)
+    checks=json.loads(chrome.read_text())['probe']
+    print('Input and hover checks',checks)
+    assert checks and all(checks.values()), checks
     found = []
     with subprocess.Popen([exe, "--blank-bench", str(Path(folder) / "result.json"), "--hold-ms", "2500", *layout]) as app:
         @ct.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)

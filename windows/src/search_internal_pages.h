@@ -15,7 +15,7 @@ inline const std::string& kInternalHtmlStr() {
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-__SEARCH_NONCE__'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Search</title>
+<title>SAPPION</title>
 <style>
 :root{
   color-scheme:light;
@@ -112,9 +112,30 @@ select:focus,input:focus,textarea:focus{border-color:var(--focus)}
 .grid-add{display:grid;grid-template-columns:1fr 1fr 1fr auto;gap:8px;padding:12px 14px;border-bottom:1px solid var(--hairline)}
 .brand-head{display:flex;align-items:center;gap:14px;margin-bottom:20px}
 .brand-mark{width:46px;height:46px;border-radius:12px;background:var(--accent);color:var(--accent-ink);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:22px;letter-spacing:-.04em}
-.theme-swatches{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;padding:14px}
+.theme-swatches{display:grid;grid-template-columns:repeat(auto-fit,minmax(92px,1fr));gap:10px;padding:14px}
 .swatch{height:52px;border-radius:9px;border:2px solid var(--hairline);cursor:pointer;display:flex;align-items:flex-end;padding:5px 7px;font-size:10.5px;font-weight:500;color:var(--ink)}
-.swatch.active{border-color:var(--accent)}
+.swatch.active{outline:2px solid var(--ink);outline-offset:2px}
+.swatch span{background:#111b;color:white;padding:2px 6px;border-radius:5px;font-size:12px}
+.preview{height:128px;display:grid;place-content:center;justify-items:center;gap:8px;text-align:center}
+.preview b,.preview span{background:#171717aa;color:white;padding:5px 12px;border-radius:9px}
+.preview span{min-width:180px;font-size:11.5px}
+.links, .color-pair, .binding{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.links input{min-width:100px;width:0;flex:1}
+.links input[type=url]{flex:2}
+.color-pair label{display:flex;gap:6px;align-items:center}
+.color-pair input{cursor:pointer;border:1px solid var(--hairline);border-radius:6px;background:var(--ground)}
+.binding select{width:150px}
+.btn:disabled{opacity:.5;cursor:default}
+.profile-card{display:flex;gap:14px;align-items:center;padding:18px;background:var(--frame);overflow-wrap:anywhere}
+.profile-card svg{width:26px;height:26px;flex:none}
+@media(max-width:930px){.rail{width:202px;min-width:202px}.main{padding:24px 18px 48px;min-width:0}.row{gap:8px}}
+@media(max-width:640px){
+ .shell{flex-direction:column}.rail{width:100%;min-width:0;flex:none;max-height:116px;display:grid;grid-template-columns:repeat(5,max-content);padding:9px;gap:4px;overflow:auto}
+ .rail-search{grid-column:1/-1;position:sticky;left:0;width:calc(100vw - 22px)}
+ .rail-group{flex-direction:row;border:0;padding:0}.nav-item{white-space:nowrap}
+ .main{padding:16px 10px 44px}.binding select{max-width:100%}.preview span{min-width:0}
+}
+@media(max-width:760px){.row{flex-wrap:wrap;gap:9px}.seg{flex-wrap:wrap}.row-ctrl{max-width:100%}}
 .dot{width:10px;height:10px;border-radius:50%;flex-shrink:0;display:inline-block}
 .prog{width:100%;height:4px;border-radius:2px;background:var(--wash);overflow:hidden;margin-top:4px}
 .prog-fill{height:100%;background:var(--safe);border-radius:2px;transition:width .16s ease-out}
@@ -133,14 +154,15 @@ select:focus,input:focus,textarea:focus{border-color:var(--focus)}
 </style>
 </head>
 <body>
-<div class="shell">
+<template id="shortcutCatalog">__SAPPION_KEYS__</template>
+)SHTML")
+    + std::string(R"SHTML(<div class="shell">
   <aside class="rail" id="rail"></aside>
   <main class="main" id="mainScroll"><div class="page" id="view"></div></main>
 </div>
 <div class="toast" id="toast"></div>
 <script nonce="__SEARCH_NONCE__">
-)SHTML")
-    + std::string(R"SHTML(const ICONS = {
+const ICONS = {
   search:'<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>',
   sparkle:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M8 1.5l1.6 4.9L14.5 8l-4.9 1.6L8 14.5l-1.6-4.9L1.5 8l4.9-1.6z"/></svg>',
   gear:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M12.4 3.6l-1 1M4.6 11.4l-1 1"/></svg>',
@@ -171,6 +193,8 @@ const PERM_KINDS = [
   ['midi','MIDI'],['popups','Popups'],['thirdPartyCookies','Third-party cookies'],['shield','Shield']
 ];
 
+const catalogText = document.getElementById('shortcutCatalog').content.textContent;
+const catalog = catalogText.startsWith('{') ? JSON.parse(catalogText) : {bindings:[],keyChoices:[]};
 const STATE = {
   route: 'settings',
   page: 'general',
@@ -192,7 +216,7 @@ const STATE = {
   hidden: {},
   customFilters: '',
   memory: null,
-  helloAvailable: false,
+  helloAvailable: false, profileName:'', bindings:catalog.bindings, keyChoices:catalog.keyChoices,
   shieldRules: 0,
   version: '2.0.0-win',
   confirmKey: '',
@@ -223,6 +247,7 @@ function applyTheme() {
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 
 function setPref(key, value) {
+  if (key === 'motion.reduce') STATE.prefs['ui.animations'] = !value;
   STATE.prefs[key] = value;
   send('setPref', {key, value});
   if (key === 'look' || key === 'motion.reduce' || key === 'ui.animations') applyTheme();
@@ -278,13 +303,12 @@ const SETTINGS_PAGES = [
     {id:'about', title:'About', icon:'info'},
   ]
 ];
-const SETTINGS_COUNT = SETTINGS_PAGES.reduce((n, g) => n + g.length, 0);
+function keyLabel(original) { return esc(STATE.prefs['keyboard.bindings']?.[original] || original); }
 
 const TOOL_PAGES = [
   {route:'bookmarks', title:'Bookmarks', icon:'bookmark'},
   {route:'history', title:'History', icon:'clock'},
   {route:'downloads', title:'Downloads', icon:'download'},
-  {route:'passwords', title:'Passwords', icon:'key'},
   {route:'archive', title:'Archived Tabs', icon:'archive'},
   {route:'import', title:'Bring Things Over', icon:'imp'},
 ];
@@ -293,7 +317,7 @@ function swRow(title, desc, key, def=false) {
   const on = Boolean(STATE.prefs[key] ?? def);
   return `<div class="row" data-search="${esc(title+' '+desc)}">
     <div class="row-info"><div class="row-title">${esc(title)}</div>${desc?`<div class="row-desc">${esc(desc)}</div>`:''}</div>
-    <div class="row-ctrl"><button class="sw ${on?'on':''}" role="switch" aria-checked="${on}" data-action="togglePref" data-key="${esc(key)}" data-def="${def?'1':'0'}"></button></div>
+    <div class="row-ctrl"><button class="sw ${on?'on':''}" role="switch" aria-label="${esc(title)}" aria-checked="${on}" data-action="togglePref" data-key="${esc(key)}" data-def="${def?'1':'0'}"></button></div>
   </div>`;
 }
 
@@ -310,7 +334,7 @@ function selRow(title, desc, key, options, def, isNum=false) {
   const cur = String(STATE.prefs[key] ?? def);
   return `<div class="row" data-search="${esc(title+' '+desc)}">
     <div class="row-info"><div class="row-title">${esc(title)}</div>${desc?`<div class="row-desc">${esc(desc)}</div>`:''}</div>
-    <div class="row-ctrl"><select data-action="setPrefSel" data-key="${esc(key)}" ${isNum?'data-num="1"':''}>${options.map(([val,label])=>`<option value="${esc(val)}" ${cur===String(val)?'selected':''}>${esc(label)}</option>`).join('')}</select></div>
+    <div class="row-ctrl"><select aria-label="${esc(title)}" data-action="setPrefSel" data-key="${esc(key)}" ${isNum?'data-num="1"':''}>${options.map(([val,label])=>`<option value="${esc(val)}" ${cur===String(val)?'selected':''}>${esc(label)}</option>`).join('')}</select></div>
   </div>`;
 }
 
@@ -350,7 +374,8 @@ function ensureRail() {
   ).join('') + `</div>`;
   rail.innerHTML = html;
   rail.dataset.built = '1';
-  updateRailActive();
+)SHTML")
+    + std::string(R"SHTML(  updateRailActive();
 }
 
 function go(route, page) {
@@ -367,47 +392,43 @@ function go(route, page) {
   updateRailActive();
   renderView();
 }
-)SHTML")
-    + std::string(R"SHTML(function renderSettingsPage(id) {
+function renderSettingsPage(id) {
   switch (id) {
     case 'whatsNew':
-      return `<div class="page-title">What's New</div><div class="page-sub">Search for Windows — native C++20 + Direct2D + WebView2</div>
+      return `<div class="page-title">What's New</div><div class="page-sub">SAPPION for Windows</div>
         <div class="card">
-          <div class="row"><div class="row-info"><div class="row-title">Direct2D + Ease-Out Micro-Animations</div><div class="row-desc">Cached vector icons, Tab Groups, scrollbar thumb, autocomplete dropdown, live Quick Switcher, crash banner, and zero idle timers.</div></div><span class="badge ok">New</span></div>
-          <div class="row"><div class="row-info"><div class="row-title">All ${SETTINGS_COUNT} Settings Sections</div><div class="row-desc">Profiles, Site Permissions, Performance &amp; Memory, Privacy &amp; Security, Granular Clear Data, and Passwords — searchable live.</div></div><span class="badge ok">New</span></div>
-          <div class="row"><div class="row-info"><div class="row-title">Hardened Security &amp; Downloads</div><div class="row-desc">Delegated event handlers (zero inline JS injection), parallel segmented WinHTTP downloader, local phishing heuristics, and profile-managed passwords.</div></div><span class="badge ok">Fixed</span></div>
-          <div class="row"><div class="row-info"><div class="row-title">Shield (${STATE.shieldRules} domains)</div><div class="row-desc">Tracker/ad blocking, third-party cookie controls, click-ID stripping, GPC, HTTPS-first, and custom filter rules.</div></div><span class="badge ok">Active</span></div>
+          ${actionRow('Personalize new tabs', 'Pick a gradient and pin up to six sites below the search box.', 'Themes', 'go', 'data-route="settings" data-page="themes"')}
+          ${actionRow('Keyboard shortcuts', 'Change a key combination or restore the defaults.', 'Shortcuts', 'go', 'data-route="settings" data-page="keyboard"')}
+          <div class="row"><div class="row-info"><div class="row-title">Two independent search boxes</div><div class="row-desc">Type in the middle of a new tab or in the address bar. Each keeps its own draft while you switch between them.</div></div></div>
         </div>`;
 
     case 'general':
-      return `<div class="page-title">General</div><div class="page-sub">Startup, downloads, and bringing data over from another browser.</div>
+      return `<div class="page-title">General</div><div class="page-sub">Startup and download preferences.</div>
         <div class="group-label">Your browser</div>
         <div class="card">
           ${swRow('Start with a blank tab', 'Off restores your previous normal tabs, groups, and spaces on launch.', 'start.fresh', false)}
           ${swRow('Confirm before quitting', 'Ask before closing a window with multiple tabs open.', 'quit.confirm', false)}
-          ${actionRow('Bring things over', 'Import bookmarks from Edge, Chrome, Brave, or HTML.', 'Open Import…', 'go', 'data-route="import"')}
         </div>
         <div class="group-label">Downloads</div>
         <div class="card">
           ${actionRow('Downloads folder', STATE.prefs.downloads || 'Default Windows Downloads folder', 'Open Folder', 'send', 'data-rpc="openDownloadsFolder"')}
           ${swRow('Ask where to save each file', 'Show the save dialog before downloading.', 'downloads.ask', false)}
+          ${swRow('Show PDF toolbar', 'Display built-in print, save, and zoom controls inside PDF files.', 'pdf.toolbar', true)}
           ${swRow('Open PDF downloads in a tab', 'Show PDFs the site sends as downloads in a tab instead of saving them.', 'pdf.openInTab', false)}
           ${selRow('Max parallel connections', 'Segments per large Range-capable download (1–16).', 'downloads.maxConnections', [['1','1'],['2','2'],['4','4'],['6','6'],['8','8 (default)'],['12','12'],['16','16']], 8, true)}
-          ${segRow('Open downloads', 'Where your download list appears.', 'downloads.open', [['tab','In a tab'],['panel','Manage now']], 'tab')}
         </div>`;
 
     case 'appearance':
-      return `<div class="page-title">Appearance</div><div class="page-sub">Light, dark, tab layout, animations, and window chrome matching Design.swift.</div>
+      return `<div class="page-title">Appearance</div><div class="page-sub">Light, dark, tab layout, animations, and window layout.</div>
         <div class="group-label">Light and dark</div>
         <div class="card">
           ${segRow('Theme', 'Follow Windows or pick Light / Dark.', 'look', [['light','Light'],['dark','Dark'],['system','System']], 'system')}
           ${swRow('Dusk (auto-darken bright pages)', 'Applies a quiet dark filter to light web pages.', 'pages.dusk', false)}
-          ${swRow('Enable UI animations', 'Smooth high-refresh transitions that stop completely at rest.', 'ui.animations', true)}
-          ${swRow('Reduce motion', 'Snap chrome and settings transitions immediately.', 'motion.reduce', false)}
+          ${swRow('Reduce motion', 'Skip transitions in the browser and Settings.', 'motion.reduce', false)}
         </div>
         <div class="group-label">Window</div>
         <div class="card">
-          ${segRow('Tab layout', 'Down the side or across the top (Ctrl+Shift+S).', 'sidebar', [['true','Sidebar'],['false','Top strip']], STATE.prefs.sidebar!==false?'true':'false', true)}
+          ${segRow('Tab layout', 'Down the side or across the top.', 'sidebar', [['true','Sidebar'],['false','Top strip']], STATE.prefs.sidebar!==false?'true':'false', true)}
           ${segRow('Sidebar edge', 'Place the tab column on the left or right.', 'sidebar.position', [['left','Left'],['right','Right']], 'left')}
           ${swRow('Fold sidebar away', 'Hide the column smoothly until toggled.', 'sidebar.folded', false)}
           ${swRow('Page as a rounded card', 'Frame the page inside an 8px gap with a crisp hairline edge.', 'layout.cards', true)}
@@ -420,48 +441,61 @@ function go(route, page) {
           ${swRow('High contrast tab titles', 'Full ink on inactive tab rows instead of muted grey.', 'tabs.highContrast', false)}
           ${swRow('Show site host in row', 'Display domain beside or beneath tab titles.', 'tabs.address', true)}
           ${segRow('Tab marks', 'Site icons or clean letter monograms.', 'glyph', [['icons','Site icons'],['letters','Letters']], 'icons')}
-          ${segRow('Pinned square corners', 'Corner style matching Search PinCorner.', 'pins.corner', [['sharp','Sharp'],['boxy','Boxy'],['rounded','Rounded'],['round','Round']], 'rounded')}
+          ${segRow('Pinned square corners', 'Choose the shape of pinned tabs.', 'pins.corner', [['sharp','Sharp'],['boxy','Boxy'],['rounded','Rounded'],['round','Round']], 'rounded')}
         </div>`;
 
     case 'themes': {
-      const cur = STATE.prefs['home.theme'] || 'off';
-      const swatches = [
-        ['off','Plain','background:var(--ground)'],
-        ['minimal','Quiet','background:linear-gradient(135deg,var(--ground),var(--frame))'],
-        ['aurora','Aurora','background:linear-gradient(135deg,#0f2027,#203a43,#2c5364);color:#fff'],
-        ['dusk','Dusk','background:linear-gradient(135deg,#2b1055,#7597de);color:#fff'],
-        ['paper','Paper','background:linear-gradient(135deg,#f6f1e7,#e8dfd1);color:#2c2520'],
-        ['forest','Forest','background:linear-gradient(135deg,#134e4a,#0f172a);color:#fff'],
+      const p=STATE.prefs, cur=p['home.theme'] || 'off', dir=p['home.direction'] || 'diagonal';
+      const start=p['home.start'] || '#112638', end=p['home.end'] || '#336a73';
+      const angle=dir==='vertical'?180:dir==='horizontal'?90:135;
+      const palettes=[
+        ['off','Plain','var(--ground)','var(--ground)'],['minimal','Quiet','var(--ground)','var(--frame)'],
+        ['aurora','Aurora','#0f2027','#2c5364'],['dusk','Dusk','#2b1055','#657fc7'],
+        ['paper','Paper','#f6f1e7','#e8dfd1'],['forest','Forest','#134e4a','#0f172a'],
+        ['ocean','Ocean','#082056','#087f91'],['rose','Rose','#ffe2e6','#e4d8fc'],
+        ['graphite','Graphite','#343842','#101114'],['grid','Grid','var(--ground)','var(--frame)'],
+        ['custom','Custom',start,end]
       ];
-      return `<div class="page-title">Themes</div><div class="page-sub">Background behind blank and new tabs. Drawn natively in Direct2D at zero ongoing cost.</div>
-        <div class="card"><div class="theme-swatches">${swatches.map(([k,n,st])=>`<div class="swatch ${cur===k?'active':''}" tabindex="0" role="button" style="${st}" data-action="setPref" data-key="home.theme" data-val="${esc(k)}">${esc(n)}</div>`).join('')}</div>
-          ${swRow('Show quick start hints on new tab', 'Display subtle keyboard shortcut hints beneath the centered omnibox.', 'home.grid', true)}
-        </div>`;
+      const bg=([k,n,a,b])=> (k==='grid'?'radial-gradient(#8885 1px,transparent 1px) 0 0 / 18px 18px,':'')+
+        `linear-gradient(${angle}deg,${a},${b})`;
+      const links=p['home.links'] || [];
+      return `<div class="page-title">Themes</div><div class="page-sub">Personalize the background and shortcuts on new tabs.</div>
+        <div class="card">
+          <div class="preview" style="background:${esc(bg(palettes.find(a=>a[0]===cur)||palettes[0]))}">${p['home.brand']===false?'':'<b>SAPPION</b>'}<span>Search or enter address</span></div>
+          <div class="theme-swatches">${palettes.map(a=>`<button class="swatch ${a[0]===cur?'active':''}" aria-pressed="${a[0]===cur}" style="background:${esc(bg(a))}" data-action="setPref" data-key="home.theme" data-val="${a[0]}"><span>${a[1]}</span></button>`).join('')}</div>
+          <div class="row"><div class="row-info"><div class="row-title">Custom colors</div><div class="row-desc">Choosing a color activates the custom theme.</div></div>
+            <div class="color-pair"><label>Start<input type="color" data-change="color" data-key="home.start" value="${esc(start)}"></label><label>End<input type="color" data-change="color" data-key="home.end" value="${esc(end)}"></label></div></div>
+          ${segRow('Gradient direction', 'Applies to all gradient backgrounds.', 'home.direction', [['diagonal','Diagonal'],['horizontal','Across'],['vertical','Down']], 'diagonal')}
+          ${swRow('Show SAPPION', 'Display the name above the search field.', 'home.brand', true)}
+          ${swRow('Keyboard hints', 'Show your assigned shortcuts under the search field.', 'home.grid', true)}
+        </div>
+        <div class="group-label">Website shortcuts (${links.length}/6)</div>
+        <div class="card">${[...links,...(links.length<6?[{name:'',url:''}]:[])].map((l,i)=>`
+          <form class="row links" data-index="${i}">
+            <input type="text" maxlength="24" placeholder="Name" aria-label="Shortcut name ${i+1}" value="${esc(l.name)}" required>
+            <input type="url" maxlength="2048" placeholder="https://example.com" aria-label="Shortcut address ${i+1}" value="${esc(l.url)}" required>
+            <button class="btn" type="submit">${l.url?'Save':'Add'}</button>
+            ${l.url?`<button class="btn btn-danger" type="button" data-action="unlink" data-index="${i}">Remove</button>`:''}
+          </form>`).join('')}</div>`;
     }
 
     case 'tabs':
-      return `<div class="page-title">Tabs</div><div class="page-sub">Opening, closing, groups, and sleeping tabs.</div>
+      return `<div class="page-title">Tabs</div><div class="page-sub">Choose where tabs open and which tab becomes active when you close one.</div>
         <div class="group-label">New tabs</div>
         <div class="card">
           ${segRow('Where new tabs appear', 'Position inside the tab list.', 'tabs.newPlace', [['next','Next to active'],['top','Top'],['end','End']], 'next')}
-          ${swRow('Drag tab to split view', 'Allow splitting pages side by side with Ctrl+Alt+N.', 'tabs.dropOnto', true)}
+          ${swRow('Drag tab to split view', 'Allow splitting pages side by side.', 'tabs.dropOnto', true)}
         </div>
         <div class="group-label">Closing and switching</div>
         <div class="card">
           ${swRow('Return to previously active tab on close', 'Jump back to the tab you used before.', 'tabs.closeGoesBack', false)}
           ${swRow('Keep window open after last tab closes', 'Open a fresh blank tab instead of quitting.', 'tabs.keepWindow', false)}
-        </div>
-        <div class="group-label">Memory</div>
-        <div class="card">
-          ${swRow('Put inactive tabs to sleep', 'Lowers background WebView2 memory target and suspends idle tabs.', 'tabs.sleep', true)}
-          ${segRow('Sleep pace', 'How quickly idle tabs drop memory.', 'tabs.sleep.pace', [['sooner','Sooner (10m)'],['normal','Normal (30m)'],['later','Later (2h)']], 'normal')}
-          ${swRow('Dim sleeping tabs', 'Slightly fade suspended tabs in the sidebar.', 'tabs.sleep.dim', true)}
           ${actionRow('Archived tabs', `${STATE.archiveCount || 0} recently closed tab(s)`, 'View Archive', 'go', 'data-route="archive"')}
         </div>`;
 
     case 'performance': {
       const m = STATE.memory;
-      return `<div class="page-title">Performance &amp; Memory</div><div class="page-sub">On-demand memory diagnostics (zero background polling), adaptive tab budget, and quick capture tools.</div>
+      return `<div class="page-title">Performance &amp; Memory</div><div class="page-sub">Check memory use and choose when inactive tabs go to sleep.</div>
         <div class="card">
           <div class="metrics">
             <div class="metric"><div class="metric-k">Private Bytes</div><div class="metric-v">${m ? esc(fmtBytes(m.privateBytes)) : '—'}</div></div>
@@ -469,16 +503,14 @@ function go(route, page) {
             <div class="metric"><div class="metric-k">Processes</div><div class="metric-v">${m ? esc(m.processCount) : '—'}</div></div>
             <div class="metric"><div class="metric-k">Live Budget</div><div class="metric-v">${m ? esc(m.liveTabs + ' / ' + m.budget) : 'Auto'}</div></div>
           </div>
-          ${actionRow('Memory snapshot', m ? `Tier: ${m.ramGb || '?'} GB RAM · Shell: ${fmtBytes(m.shellBytes || 0)}` : 'Click Refresh to sample owned Search & WebView2 processes once.', 'Refresh Snapshot', 'send', 'data-rpc="refreshMemory"')}
+          ${actionRow('Memory snapshot', m ? `Tier: ${m.ramGb || '?'} GB RAM · Shell: ${fmtBytes(m.shellBytes || 0)}` : 'Click Refresh to sample owned SAPPION & WebView2 processes once.', 'Refresh Snapshot', 'send', 'data-rpc="refreshMemory"')}
         </div>
         <div class="group-label">Tuning</div>
         <div class="card">
           ${selRow('Live tab budget override', 'Target active tab count. Idle tabs suspend sooner under pressure to preserve unsaved edits.', 'tabs.liveBudget', [['0','Auto (by RAM)'],['4','4 (Low RAM)'],['7','7 (8 GB)'],['10','10 (16 GB)'],['16','16 (32 GB)'],['20','20 (64 GB+)']], 0, true)}
+          ${swRow('Put inactive tabs to sleep', 'Lowers background WebView2 memory target and suspends idle tabs.', 'tabs.sleep', true)}
+          ${swRow('Dim sleeping tabs', 'Slightly fade suspended tabs in the sidebar.', 'tabs.sleep.dim', true)}
           ${selRow('Tab sleep timeout', 'Minutes before idle background tabs call TrySuspend.', 'tabs.sleep.minutes', [['5','5 minutes'],['10','10 minutes'],['30','30 minutes'],['60','1 hour'],['120','2 hours']], 30, true)}
-          ${swRow('High-refresh smooth animations', 'Follows display refresh rate (60–240 Hz) while animating; 0 timers at rest.', 'ui.animations', true)}
-          ${swRow('Reduce motion', 'Disable transitions across chrome and settings.', 'motion.reduce', false)}
-          ${swRow('Show PDF toolbar', 'Display built-in print, save, and zoom controls inside PDF files.', 'pdf.toolbar', true)}
-          ${actionRow('Capture page screenshot', 'Captures the active tab via WebView2 CapturePreview (PNG).', 'Screenshot', 'send', 'data-rpc="captureScreenshot"')}
         </div>`;
     }
 
@@ -495,12 +527,13 @@ function go(route, page) {
         </div>
         <div class="group-label">Reading &amp; Pages</div>
         <div class="card">
-          ${swRow('Reading mode follows window theme', 'Switch article light/dark automatically with Search.', 'reader.follows', true)}
-          ${selRow('Default page zoom', 'Zoom applied to web pages.', 'pageZoom', [
+          ${swRow('Reading mode follows window theme', 'Switch article light/dark automatically with SAPPION.', 'reader.follows', true)}
+)SHTML")
+    + std::string(R"SHTML(          ${selRow('Default page zoom', 'Zoom applied to web pages.', 'pageZoom', [
             ['0.8','80%'],['0.9','90%'],['1','100%'],['1.1','110%'],['1.25','125%'],['1.5','150%']
           ], String(STATE.prefs.pageZoom||1), true)}
-          ${swRow('Backspace goes back', 'Navigate back when Backspace is pressed outside inputs.', 'keys.backspaceBack', false)}
-          ${swRow('Picture-in-Picture toggle', 'Use Ctrl+Shift+P to float the largest video on the page.', 'links.peek', true)}
+          ${swRow('Autofill contact information', 'Suggest names and addresses in normal tabs.', 'passwords.fill', false)}
+          ${swRow('Picture-in-Picture toggle', 'Float the largest video on the page.', 'links.peek', true)}
         </div>`;
 
     case 'spaces':
@@ -518,8 +551,7 @@ function go(route, page) {
         </div>`;
 
     case 'profiles':
-      return `<div class="page-title">Profiles</div>)SHTML")
-    + std::string(R"SHTML(<div class="page-sub">Isolated cookies, bookmarks, history, and prefs on one shared WebView2 environment.</div>
+      return `<div class="page-title">Profiles</div><div class="page-sub">Profiles keep cookies, saved sign-ins, bookmarks and history separate. Appearance and shortcuts are shared.</div>
         <div class="card">
           ${STATE.profiles.length === 0 ? `<div class="row"><div class="row-info"><div class="row-title"><span class="dot" style="background:${SPACE_COLORS[0]};margin-right:8px;vertical-align:middle"></span>Default</div><div class="row-desc">Active profile</div></div><span class="badge ok">Active</span></div>` :
             STATE.profiles.map(p => {
@@ -547,7 +579,7 @@ function go(route, page) {
         <div class="card">
           ${swRow('Block ads and trackers (Shield)', `${STATE.shieldRules} tracker & ad domains blocked before loading.`, 'shield', true)}
           ${segRow('Third-party cookies', 'Controls Edge tracking prevention and third-party Cookie header stripping.', 'privacy.thirdPartyCookies', [['off','Off'],['trackers','Trackers'],['all','Block all']], 'trackers')}
-          ${swRow('Local homograph &amp; phishing protection', '100% offline punycode, brand lookalike, and malicious URL checks.', 'privacy.phishing', true)}
+          ${swRow('Lookalike domain and phishing protection', '100% offline punycode, brand lookalike, and malicious URL checks.', 'privacy.phishing', true)}
           ${swRow('Microsoft SmartScreen reputation check', 'Off by default for zero-telemetry privacy. Opt-in sends URL hashes to Microsoft.', 'privacy.smartScreen', false)}
           ${swRow('Strip click tracking IDs', 'Removes fbclid, gclid, msclkid, ttclid, and utm_* parameters.', 'privacy.clickIDs', true)}
           ${swRow('Send Global Privacy Control (GPC)', 'Signals sites not to sell or share your data.', 'privacy.gpc', true)}
@@ -567,7 +599,7 @@ function go(route, page) {
         </div>
         <div class="group-label">Hidden elements (${hiddenHosts.length} site${hiddenHosts.length===1?'':'s'})</div>
         <div class="card">
-          ${hiddenHosts.length === 0 ? `<div class="empty">Nothing hidden yet. Press <span class="kbd">Ctrl+Shift+H</span> on any site to hide banners or clutter.</div>` :
+          ${hiddenHosts.length === 0 ? `<div class="empty">Nothing hidden yet. Press <span class="kbd">${keyLabel('Ctrl+Shift+H')}</span> on any site to hide banners or clutter.</div>` :
             hiddenHosts.map(h => `<div class="row"><div class="row-info"><div class="row-title">${esc(h)}</div><div class="row-desc">${(STATE.hidden[h]||[]).length} hidden rule(s)</div></div><button class="btn btn-sm btn-danger" data-action="send" data-rpc="clearHidden" data-host="${esc(h)}">Unhide all</button></div>`).join('')}
         </div>
         <div class="group-label">Clear browsing data</div>
@@ -597,8 +629,7 @@ function go(route, page) {
           </div>
         </div>`;
     }
-)SHTML")
-    + std::string(R"SHTML(    case 'permissions': {
+    case 'permissions': {
       const perms = STATE.permissions || [];
       const httpEx = STATE.httpExceptions || [];
       return `<div class="page-title">Site Permissions</div><div class="page-sub">Rules apply to the exact address, including protocol and port. A bare host uses HTTPS. Private tabs do not save decisions.</div>
@@ -637,7 +668,8 @@ function go(route, page) {
         <div class="card">
           <div class="row">
             <div class="row-info"><div class="row-title">WebView2 extensions</div>
-              <div class="row-desc">${turningOff ? 'Restart Search to turn off extensions for all profiles.' : pending ? 'Close Search and reopen it to finish enabling extensions.' : active ? 'Select manifest.json in a trusted local folder. Keep that folder in place.' : 'Off by default. Enabling support requires a restart.'}</div>
+)SHTML")
+    + std::string(R"SHTML(              <div class="row-desc">${turningOff ? 'Restart SAPPION to turn off extensions for all profiles.' : pending ? 'Close SAPPION and reopen it to finish enabling extensions.' : active ? 'Select manifest.json in a trusted local folder. Keep that folder in place.' : 'Off by default. Enabling support requires a restart.'}</div>
             </div>
             ${pending ? '<span class="badge">Restart required</span>' : `<button class="btn" data-action="send" data-rpc="loadExtension">${turningOff ? 'Keep enabled' : active ? 'Load unpacked…' : 'Enable extensions'}</button>`}
             ${requested ? '<button class="btn btn-sm" data-action="send" data-rpc="disableExtensionSupport">' + (pending ? 'Cancel' : 'Turn off support') + '</button>' : ''}
@@ -653,28 +685,27 @@ function go(route, page) {
         </div>` : ''}`;
     }
 
-)SHTML")
-    + std::string(R"SHTML(    case 'keyboard': {
-      const keys = [
-        ['Ctrl+T','New tab'],['Ctrl+Shift+N','New private tab'],['Ctrl+W','Close tab'],['Ctrl+Shift+T','Reopen closed tab'],
-        ['Ctrl+L','Focus address bar'],['Ctrl+K','Quick tab & command switcher'],['Ctrl+Tab','Next tab'],['Ctrl+Shift+Tab','Previous tab'],
-        ['Ctrl+1–9','Jump to tab 1–9'],['Ctrl+R','Reload page'],['Ctrl+Shift+R','Reading mode'],['Ctrl+Shift+P','Picture-in-Picture video'],
-        ['Ctrl+Shift+H','Hide element picker'],['Ctrl+Shift+S','Toggle sidebar / top tabs'],['Ctrl+B','Fold / unfold sidebar'],
-        ['Ctrl+Shift+B','Bookmark this page'],['Ctrl+F','Find in page'],['Ctrl+D','Duplicate tab'],['Ctrl+Shift+C','Copy address'],
-        ['Ctrl+Shift+V','Paste and go'],['Ctrl+Y','History'],['Ctrl+Shift+J','Downloads'],['Ctrl+,','Settings'],
-        ['Ctrl+Alt+L','Passwords'],['Ctrl+Alt+N','Toggle Split View'],['F11','Fullscreen'],['F12','Developer Tools'],
-      ];
-      return `<div class="page-title">Keyboard &amp; Mouse</div><div class="page-sub">All shortcuts mapped cleanly without conflicting with webpage Ctrl+S.</div>
-        <div class="card">${keys.map(([k,d])=>`<div class="row" data-search="${esc(k+' '+d)}"><div class="row-title">${esc(d)}</div><span class="kbd">${esc(k)}</span></div>`).join('')}</div>`;
-    }
-
-    case 'about':
-      return `<div class="brand-head"><div class="brand-mark">S</div><div><div class="page-title" style="margin:0">Search for Windows</div><div class="page-sub" style="margin:0">Version ${esc(STATE.version)} · C++20 + Direct2D + DirectWrite + WebView2 Evergreen</div></div></div>
+    case 'keyboard': {
+      const bindings=STATE.bindings.map(b=>({...b,key:STATE.prefs['keyboard.bindings']?.[b.original] || b.original}));
+      const used=new Set(bindings.map(b=>b.key));
+      return `<div class="page-title">Keyboard &amp; Mouse</div><div class="page-sub">Choose a shortcut for each action. Unavailable keys are already assigned. Ctrl+1 through Ctrl+9 select tabs.</div>
         <div class="card">
-          ${actionRow('UI &amp; design tokens', 'Directly imported from Sources/Search/Design.swift, Reader.swift, Curtain.swift, Engine.swift, and Settings.swift.', 'Release Notes', 'go', 'data-route="settings" data-page="whatsNew"')}
-          ${actionRow('Windows Hello / WebAuthn', STATE.helloAvailable ? 'Platform authenticator available on this PC.' : 'No platform authenticator detected.', 'Run Test Page', 'send', 'data-rpc="openHelloTest"')}
-          ${swRow('Developer Tools (F12)', 'Allow inspecting pages with WebView2 DevTools.', 'devtools', true)}
-          <div class="row"><div class="row-info"><div class="row-title">Local browser data</div><div class="row-desc">WebView2 stores browsing data in the selected profile. Private mode does not hide network activity.</div></div><span class="badge ok">Profile</span></div>
+          ${swRow('Backspace goes back', 'Go back when the browser frame has focus.', 'keys.backspaceBack', false)}
+          ${actionRow('Keyboard shortcuts', 'Return every command to its original key combination.', 'Restore defaults', 'send', 'data-rpc="resetShortcuts"')}
+        </div>
+        <div class="group-label">Browser commands</div>
+        <div class="card">${bindings.map(b=>`<div class="row">
+          <div class="row-info"><div class="row-title">${esc(b.name)}</div>${b.key===b.original?'':`<div class="row-desc">Default · ${esc(b.original)}</div>`}</div>
+          <div class="binding"><select aria-label="${esc(b.name)}" data-change="shortcut" data-original="${esc(b.original)}">
+            ${STATE.keyChoices.map(k=>`<option ${b.key===k?'selected':used.has(k)?'disabled':''}>${esc(k)}</option>`).join('')}
+          </select><button class="btn btn-sm" data-action="restoreKey" data-original="${esc(b.original)}" ${used.has(b.original)?'disabled':''}>Reset</button></div>
+        </div>`).join('')}</div>`;
+    }
+    case 'about':
+      return `<div class="brand-head"><div class="brand-mark">S</div><div><div class="page-title" style="margin:0">SAPPION</div><div class="page-sub" style="margin:0">Windows · Version ${esc(STATE.version)}</div></div></div>
+        <div class="card">
+          ${actionRow('sappion.com','Visit the SAPPION website.', 'Open website', 'openUrl', 'data-url="https://sappion.com/" data-new-tab="1"')}
+          ${swRow('Developer Tools', 'Allow inspection of web pages.', 'devtools', true)}
         </div>`;
   }
   return '';
@@ -682,13 +713,15 @@ function go(route, page) {
 
 function renderPasswordsSection() {
   return `<div class="page-title">Passwords</div>
-    <div class="page-sub">WebView2 manages sign-ins for each browser profile. The browser does not open the older local vault.</div>
+    <div class="page-sub">Control how SAPPION saves sign-ins on this device.</div>
     <div class="card">
-      ${swRow('Offer to save passwords', 'Allow WebView2 to offer password saving in normal tabs. Turning this off leaves existing saved passwords intact.', 'passwords.save', false)}
-      ${swRow('Autofill contact information', 'Offer names, addresses and other form details in normal tabs. This setting does not control passwords.', 'passwords.fill', false)}
-      <div class="row"><div class="row-info"><div class="row-title">Windows Hello and passkeys</div>
-        <div class="row-desc">${STATE.helloAvailable ? 'A platform authenticator is available. Each website determines which sign-in methods it supports.' : 'No platform authenticator was detected.'}</div></div></div>
-    </div>`;
+      <div class="profile-card">${ICONS.key}<div><div class="row-title">${esc(STATE.profileName || 'Current profile')}</div><div class="row-desc">Saved passwords stay separate for each profile. Private tabs always have saving turned off.</div></div></div>
+      ${swRow('Offer to save passwords', 'Applies to normal tabs. Turning this off keeps existing passwords.', 'passwords.save', false)}
+    </div>
+    <div class="group-label">Sign-in options</div>
+    <div class="card">${actionRow('Windows Hello and passkeys',STATE.helloAvailable?'Windows Hello is available on this PC. Supported sites can offer passkey sign-in.':'Check your Windows sign-in options to set up Windows Hello.', 'Open Windows settings', 'send', 'data-rpc="signInOptions"')}</div>
+    <div class="group-label">Saved passwords</div>
+    <div class="card">${actionRow('Remove saved passwords', 'WebView2 keeps individual logins private. Removing all saved passwords for this profile requires confirmation.', 'Remove all…', 'send', 'data-rpc="clearPasswords"', 'btn-danger')}</div>`;
 }
 
 function renderBookmarksListHtml() {
@@ -702,7 +735,7 @@ function renderBookmarksListHtml() {
 }
 
 function renderBookmarks() {
-  return `<div class="page-title">Bookmarks</div><div class="page-sub">${STATE.bookmarks.length} saved bookmark(s). Press <span class="kbd">Ctrl+Shift+B</span> on any page to save it.</div>
+  return `<div class="page-title">Bookmarks</div><div class="page-sub">${STATE.bookmarks.length} saved bookmark(s). Press <span class="kbd">${keyLabel('Ctrl+Shift+B')}</span> on any page to save it.</div>
     <div class="list-toolbar">
       <input id="bmSearch" type="text" placeholder="Filter bookmarks…" value="${esc(STATE.query)}" data-input="searchList">
       <button class="btn" data-action="send" data-rpc="importBrowserBookmarks" data-browser="edge">Import Edge</button>
@@ -731,8 +764,7 @@ function renderHistoryListHtml() {
 }
 
 function renderHistory() {
-  return `<div class="page-title">History</div>)SHTML")
-    + std::string(R"SHTML(<div class="page-sub">Private tabs are never stored here.</div>
+  return `<div class="page-title">History</div><div class="page-sub">Private tabs are never stored here.</div>
     <div class="list-toolbar">
       <input id="histSearch" type="text" placeholder="Search history…" value="${esc(STATE.query)}" data-input="searchList">
       <button class="btn btn-danger" data-action="confirmClearHistory">${STATE.confirmKey==='clearHist'?'Confirm Clear All':'Clear All'}</button>
@@ -748,8 +780,6 @@ function renderDownloads() {
     <div class="list-toolbar">
       <button class="btn" data-action="send" data-rpc="openDownloadsFolder">Open Folder</button>
       <button class="btn" data-action="send" data-rpc="clearCompletedDownloads">Clear Completed</button>
-      <span class="row-desc" style="margin-left:auto">Max connections:</span>
-      <select data-action="setPrefSel" data-key="downloads.maxConnections" data-num="1">${[1,2,4,6,8,12,16].map(n=>`<option value="${n}" ${Number(STATE.prefs['downloads.maxConnections']||8)===n?'selected':''}>${n}</option>`).join('')}</select>
     </div>
     <div class="card">${dls.length===0?`<div class="empty">No downloads yet.</div>`:dls.map(d=>{
       const st = String(d.state || '').toLowerCase();
@@ -784,11 +814,12 @@ function renderDownloads() {
 }
 
 function renderArchive() {
-  return `<div class="page-title">Archived Tabs</div><div class="page-sub">Recently closed tabs. Press <span class="kbd">Ctrl+Shift+T</span> anytime to reopen the last one.</div>
+  return `<div class="page-title">Archived Tabs</div><div class="page-sub">Recently closed tabs. Press <span class="kbd">${keyLabel('Ctrl+Shift+T')}</span> anytime to reopen the last one.</div>
     <div class="list-toolbar"><button class="btn" data-action="send" data-rpc="clearArchive">Clear Archive</button></div>
     <div class="card">${STATE.archive.length===0?`<div class="empty">No archived tabs yet.</div>`:STATE.archive.map(a=>`<div class="item-row">
       <div class="item-meta" data-action="openUrl" data-url="${esc(a.url)}" data-new-tab="1"><div class="item-title">${esc(a.title||a.url)}</div><div class="item-sub">${esc(a.url)}</div></div>
-      <button class="btn btn-sm" data-action="openUrl" data-url="${esc(a.url)}" data-new-tab="1">Restore</button>
+)SHTML")
+    + std::string(R"SHTML(      <button class="btn btn-sm" data-action="openUrl" data-url="${esc(a.url)}" data-new-tab="1">Restore</button>
     </div>`).join('')}</div>`;
 }
 
@@ -801,8 +832,7 @@ function renderImport() {
       ${actionRow('Bookmarks HTML', 'Import a Netscape bookmarks.html file from any browser.', 'Choose HTML…', 'send', 'data-rpc="importBookmarksHtml"')}
     </div>`;
 }
-)SHTML")
-    + std::string(R"SHTML(function captureFocus() {
+function captureFocus() {
   const el = document.activeElement;
   if (!el || !el.id) return null;
   if (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') return null;
@@ -831,10 +861,14 @@ function renderView() {
       const matches = [];
       for (const grp of SETTINGS_PAGES) {
         for (const p of grp) {
+          if ((p.title+' '+(p.id==='themes'?'background color site shortcuts':p.id==='keyboard'?'shortcuts key bindings':'')).toLowerCase().includes(q))
+            matches.push(actionRow(p.title,'','Open','go',`data-route="settings" data-page="${p.id}"`));
           const tmp = document.createElement('div');
           tmp.innerHTML = renderSettingsPage(p.id);
           tmp.querySelectorAll('.row[data-search]').forEach(r => {
-            if (r.getAttribute('data-search').toLowerCase().includes(q)) matches.push(r.outerHTML);
+            if (!r.getAttribute('data-search').toLowerCase().includes(q)) return;
+            if (r.querySelector('[data-rpc]')) matches.push(actionRow(r.querySelector('.row-title').textContent,p.title,'Open','go',`data-route="settings" data-page="${p.id}"`));
+            else matches.push(r.outerHTML);
           });
         }
       }
@@ -846,7 +880,6 @@ function renderView() {
   } else if (STATE.route === 'bookmarks') el.innerHTML = renderBookmarks();
   else if (STATE.route === 'history') el.innerHTML = renderHistory();
   else if (STATE.route === 'downloads') el.innerHTML = renderDownloads();
-  else if (STATE.route === 'passwords') el.innerHTML = renderPasswordsSection();
   else if (STATE.route === 'archive') el.innerHTML = renderArchive();
   else if (STATE.route === 'import') el.innerHTML = renderImport();
   else el.innerHTML = renderSettingsPage('general');
@@ -866,7 +899,12 @@ document.addEventListener('click', ev => {
   const target = ev.target.closest('[data-action]');
   if (!target) return;
   const act = target.dataset.action;
-  if (act === 'go') {
+  if (act === 'unlink') {
+    setPref('home.links',STATE.prefs['home.links'].filter((l,i)=>i!==Number(target.dataset.index)));
+  } else if (act === 'restoreKey') {
+    const original=target.dataset.original;
+    send('bindShortcut',{original,key:original});
+  } else if (act === 'go') {
     go(target.dataset.route || 'settings', target.dataset.page);
   } else if (act === 'removeExtension') {
     const id = target.dataset.id;
@@ -949,13 +987,38 @@ document.addEventListener('click', ev => {
   }
 });
 
+document.addEventListener('submit', ev=>{
+  if (!ev.target.matches('form.links')) return;
+  ev.preventDefault();
+  const [label,field]=ev.target.querySelectorAll('input'), name=label.value.trim();
+  if (!name) {label.focus();return;}
+  let url;
+  try {
+    url=new URL(field.value);
+    if(url.protocol!=='https:' || url.username || url.password || /[@\\]/.test(url.href) || url.href.length>2048) throw Error();
+  } catch {
+    field.setCustomValidity('Enter an HTTPS address without account details.');
+    field.reportValidity();
+    field.setCustomValidity('');
+    return;
+  }
+  const links=[...(STATE.prefs['home.links']||[])];
+  links[Number(ev.target.dataset.index)]={name,url:url.href};
+  setPref('home.links',links);
+});
+
 document.addEventListener('change', ev => {
   const el = ev.target;
   if (el.dataset.clearFlag) {
     STATE.clearFlags[el.dataset.clearFlag] = Boolean(el.checked);
     return;
   }
-  if (el.dataset.action === 'setPrefSel') {
+  if (el.dataset.change === 'color') {
+    setPref(el.dataset.key,el.value);
+    if (STATE.prefs['home.theme']!=='custom') setPref('home.theme','custom');
+  } else if (el.dataset.change === 'shortcut') {
+    send('bindShortcut',{original:el.dataset.original,key:el.value});
+  } else if (el.dataset.action === 'setPrefSel') {
     const v = el.dataset.num === '1' ? Number(el.value) : el.value;
     setPref(el.dataset.key, v);
   } else if (el.dataset.change === 'setPref') {
@@ -989,6 +1052,8 @@ window.chrome?.webview?.addEventListener('message', event => {
   const data = event.data;
   if (!data || typeof data !== 'object') return;
   if (data.route && (data.route !== STATE.route || data.page !== STATE.page)) {
+    STATE.profileName='';
+    STATE.helloAvailable=false;
     for (const key of ['history','bookmarks','downloads','archive','profiles','spaces','permissions','httpExceptions'])
       STATE[key] = [];
     STATE.hidden = {};
@@ -1005,7 +1070,10 @@ window.chrome?.webview?.addEventListener('message', event => {
   if (data.route) STATE.route = data.route;
   if (typeof data.page === 'string') STATE.page = data.page;
   if (typeof data.archiveCount === 'number') STATE.archiveCount = data.archiveCount;
-  if (data.prefs) STATE.prefs = data.prefs;
+  if (data.prefs) {
+    STATE.prefs = data.prefs;
+    if (STATE.prefs['ui.animations']===false) STATE.prefs['motion.reduce']=true;
+  }
   if (data.bookmarks) STATE.bookmarks = data.bookmarks;
   if (data.history) STATE.history = data.history;
   if (data.downloads) STATE.downloads = data.downloads;
@@ -1015,7 +1083,8 @@ window.chrome?.webview?.addEventListener('message', event => {
   if (data.permissions) STATE.permissions = data.permissions;
   if (data.httpExceptions) STATE.httpExceptions = data.httpExceptions;
   if (typeof data.extensionActive === 'boolean') STATE.extensionActive = data.extensionActive;
-  if (typeof data.extensionRequested === 'boolean') STATE.extensionRequested = data.extensionRequested;
+)SHTML")
+    + std::string(R"SHTML(  if (typeof data.extensionRequested === 'boolean') STATE.extensionRequested = data.extensionRequested;
   if (Array.isArray(data.extensions)) {
     STATE.extensions = data.extensions;
     STATE.extensionError = !!data.extensionError;
@@ -1026,6 +1095,7 @@ window.chrome?.webview?.addEventListener('message', event => {
   if (data.hidden) STATE.hidden = data.hidden;
   if (typeof data.customFilters === 'string') STATE.customFilters = data.customFilters;
   if (data.memory) STATE.memory = data.memory;
+  if (typeof data.profileName === 'string') STATE.profileName=data.profileName;
   if (typeof data.helloAvailable === 'boolean') STATE.helloAvailable = data.helloAvailable;
   if (typeof data.shieldRules === 'number') STATE.shieldRules = data.shieldRules;
   if (data.version) STATE.version = data.version;

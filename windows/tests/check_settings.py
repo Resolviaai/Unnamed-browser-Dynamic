@@ -25,6 +25,45 @@ try {
       ++pages;
     }
   }
+  const owners=new Map();
+  for(const page of SETTINGS_PAGES.flat()){
+    STATE.page=page.id;
+    render();
+    for(const field of document.querySelectorAll('#view [data-key]')){
+      const key=field.dataset.key;
+      if(owners.has(key) && owners.get(key)!==page.id) throw Error('duplicated '+key);
+      owners.set(key,page.id);
+    }
+  }
+  const passwords=document.querySelectorAll('#rail [data-page="passwords"],#rail [data-route="passwords"]');
+  if(passwords.length!==1 || owners.get('passwords.save')!=='passwords') throw Error('password controls');
+  STATE.page='themes';
+  render();
+  document.querySelector('[data-val="forest"]').click();
+  if(STATE.prefs['home.theme']!=='forest') throw Error('forest');
+  const color=document.querySelector('[data-key="home.start"]');
+  color.value='#579ace';
+  color.dispatchEvent(new Event('change',{bubbles:true}));
+  if(STATE.prefs['home.theme']!=='custom'||STATE.prefs['home.start']!=='#579ace') throw Error('custom');
+  const form=document.querySelector('form.links');
+  form.elements[0].value='Example';
+  form.elements[1].value='https://example.org';
+  form.requestSubmit();
+  if(STATE.prefs['home.links']?.[0]?.url!=='https://example.org/') throw Error('shortcut');
+  document.querySelector('[data-action="unlink"]').click();
+  if(STATE.prefs['home.links'].length) throw Error('remove shortcut');
+  STATE.page='keyboard';
+  STATE.bindings=[{name:'New tab',original:'Ctrl+T',key:'F2'},{name:'History',original:'Ctrl+H',key:'Ctrl+H'}];
+  STATE.prefs['keyboard.bindings']={'Ctrl+T':'F2'};
+  STATE.keyChoices=['F2','Ctrl+T','Ctrl+H'];
+  render();
+  const sel=document.querySelector('[data-change="shortcut"]');
+  if(sel.value!=='F2'||!sel.options[2].disabled||sel.options[1].disabled) throw Error('binding conflict');
+  STATE.page='passwords';
+  STATE.profileName='<img class="unsafe">';
+  render();
+  if(document.querySelector('.unsafe')|| !document.querySelector('[data-rpc="signInOptions"]')||
+     !document.querySelector('[data-rpc="clearPasswords"]')) throw Error('password page');
   STATE.page='extensions';
   STATE.extensionActive=false;
   render();
@@ -52,6 +91,14 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
     print(actual)
     assert actual['origin']=='https://search.internal' and actual['page']=='Extensions'
     assert actual['versioned'] and actual['enable'] and actual['gap'] >= 6
+    for route, title in [('sappion://settings/themes','Themes'), ('search://passwords','Passwords'),
+                         ('sappion://settings/keyboard','Keyboard & Mouse')]:
+        subprocess.run([sys.argv[1],'--bench',route,str(internal)],check=True,timeout=40)
+        current=json.loads(internal.read_text())['probe']
+        print(current)
+        assert current['page']==title and current['passwords']==1
+        if title=='Themes': assert current['swatches']==11
+        if title.startswith('Keyboard'): assert current['bindings'] >= 35
     src=Path(folder)/'settings.html'
     out=Path(folder)/'settings.json'
     src.write_text(html,encoding='utf8')

@@ -1,6 +1,40 @@
-# Unnamed browser(Dynamic) · 1 January 2027
+# SAPPION · 1 January 2027
 
-## Latest local checkpoint · Windows frame, Settings, permissions and rendering
+## Latest local checkpoint · Windows new tab and Settings
+
+Start in C:\CODE\Dynamic. This work follows local commit 5e06cd7. Use this section before the older notes. Changes are local. No GitHub push, public release, deployment or domain change was made.
+
+### Installed build
+
+- windows/build/SAPPION.exe is the production build. windows/build/Search.exe is an identical copy for the existing pinned shortcut. Both have SHA-256 40E161671D87B4C56095B1763AE3F745E31729EEAA848705908C4985BF87884D. The previous binary, windows/build/Search.before-SAPPION-20270101.exe, matches Search-release-20270101.exe. These are local ignored files. An older instance stayed open at installation. Exit normally and reopen once. The single-instance pipe forwards new launches to the running version.
+- windows/launch-search.cmd and the default production build use SAPPION.exe. Future builds need a separate refresh of the pinned Search.exe copy after verification. Preserve the historical profile paths, mutex and pipe. Internal addresses display sappion://settings/... and accept legacy search:// links. About points to https://sappion.com/. Website source and Linux display strings changed. The original macOS source, license, icon and repository identifiers remain intact.
+
+### Key changes
+
+- The latest issue was independent typing. In windows/src/main.cpp one native EDIT moves between the new-tab field and address bar. Tab::centerDraft and addressDraft are separate, memory-only strings. BeginAddressEdit resets completion and undo state and reanchors suggestions. Escape cancels only the active draft. New-tab typing starts in the center. Ctrl+L defaults to address focus. Keep both click targets distinct. Layout comes from windows/src/d2d_chrome.h. A pageContainer child HWND clips WebView2 at rounded corners. The sidebar retains titles at minimum width. Fold animation updates child bounds.
+- windows/src/shortcuts.h defines the command catalog. Internal HTML gets a static list of shortcuts at generation time. User overrides arrive via structured preferences. Settings → Keyboard & Mouse offers 35 assignments, conflict detection and reset. Settings → Themes offers 11 choices including custom gradients, hints, branding and six local HTTPS shortcuts hidden on private new tabs. The microphone starts Windows SAPI in-process recognition on demand. It shows audio levels, times out after 20 seconds and leaves the transcript editable.
+- One Passwords destination now serves the menu, sidebar and old links. Password saving applies to normal tabs. Contact autofill is under Browsing. The page never receives individual logins. Windows Hello opens Windows sign-in settings. Removal requires native confirmation with No selected by default, and targets only the selected normal profile's WebView2 password data. The legacy vault remains untouched. See windows/docs/SECURE-LOGIN.md. Motion is in Appearance, sleep controls in Performance, and PDF and download options in General.
+- The main menu uses Segoe MDL2 Assets. Hover hints are owned nonactivating popups above WebView2. Recent downloads include up to five normal transfers begun by this profile in this process. Private tabs suppress the preview.
+
+### Verification
+
+Run sequentially with MSVC x64, Python and the pinned WebView2 SDK. Use a different executable name if a previous build is open.
+
+~~~powershell
+& .\windows\build.ps1 -AllTests
+& .\windows\build.ps1 -Bench -OutputName SAPPION-check.exe
+python windows/tests/check_settings.py windows/build/SAPPION-check.exe
+python windows/tests/check_renderer.py windows/build/SAPPION-check.exe
+python windows/tests/check_window.py windows/build/SAPPION-check.exe
+& .\windows\build.ps1 -Prod -OutputName SAPPION-candidate.exe
+node --check docs/app.js
+~~~
+
+- All 3,823 native checks passed (2,885 core, 373 data and profiles, 282 privacy, 129 downloads and lifecycle, 154 extensions). The three Python scripts passed. Bundled pages showed one Passwords entry, 11 theme swatches, 35 shortcut selectors and the extension opt-in. The HTML fixture checked 30 page and theme combinations, duplicate preference ownership, link editing, colors, password controls and key conflicts. The benchmark disables the production WebView message bridge. The static command list renders before the first preference message.
+- windows/tests/chrome_checks.h is benchmark-only. Use --blank-bench result.json --check-chrome --capture-shell to exercise Win32 clicks, character messages, independent drafts, suggestions, hover popups, private exclusion with synthetic transfers, and menu icons. Add --top-layout for the camera button. Both layouts passed and filled the 1920 × 1020 work area after maximize, restore and maximize. Local captures under windows/build include side-check.png, top-check.png, menu-check.png, keyboard-ui.png, passwords-ui.png and themes-ui.png. Normal and private isolated renderer checks passed with password saving disabled.
+- Live microphone recognition, actual password saving or removal, Windows Hello enrollment and real downloads were not exercised. Use a disposable profile for future integration checks. Linux and macOS builds were not run. The public website was not changed.
+
+## Previous local checkpoint · Windows frame, Settings, permissions and rendering
 
 Start in `C:\CODE\Dynamic`. The starting revision was `2599f1d`. The older notes below describe earlier snapshots. Use the current Git state and this section for the Windows build. No remote publication or repository visibility change was made here.
 

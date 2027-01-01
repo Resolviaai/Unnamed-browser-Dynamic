@@ -1,4 +1,4 @@
-# Unnamed browser(Dynamic)
+# [SAPPION](https://sappion.com/)
 
 A desktop browser project based on [Search](https://github.com/driceroland/Search). The Linux shell and recovered Windows port are experimental. Use a test profile without sensitive accounts until the checks in [HANDOFF.md](HANDOFF.md) pass.
 

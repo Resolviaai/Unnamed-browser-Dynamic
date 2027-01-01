@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Unnamed browser(Dynamic)
+Name=SAPPION
 GenericName=Web Browser
 Exec=dynamic-browser %u
 Icon=dynamic-browser

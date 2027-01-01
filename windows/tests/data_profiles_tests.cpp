@@ -179,6 +179,32 @@ int main() {
         p.smartScreenEnabled = true;
         p.phishingProtection = true;
         p.downloadMaxConnections = 16;
+        CHECK(search::IsInternalUrl(L"sappion://settings/themes"));
+        CHECK(search::NormalizeAddress(L"sappion://settings/themes") == L"search://settings/themes");
+        CHECK(p.applyKey("home.theme", search::Json::makeStr("forest")));
+        CHECK(p.applyKey("home.theme", search::Json::makeStr("custom")));
+        CHECK(p.applyKey("home.start", search::Json::makeStr("#aBC123")));
+        CHECK(!p.applyKey("home.start", search::Json::makeStr("#xyz123")));
+        CHECK(p.applyKey("home.direction", search::Json::makeStr("vertical")));
+        CHECK(!p.applyKey("home.direction", search::Json::makeStr("up")));
+        CHECK(p.applyKey("home.brand", search::Json::makeBool(false)));
+        auto links = search::Json::makeArr(), link = search::Json::makeObj();
+        link.obj["name"] = search::Json::makeStr("Docs");
+        link.obj["url"] = search::Json::makeStr("https://example.org/");
+        links.arr.push_back(link);
+        CHECK(p.applyKey("home.links", links));
+        links.arr.front().obj["url"] = search::Json::makeStr("javascript:alert(1)");
+        CHECK(!p.applyKey("home.links", links));
+        links.arr.assign(7,link);
+        CHECK(!p.applyKey("home.links", links));
+        CHECK(!search::keys::valid({{L"Ctrl+T",L"Ctrl+L"}}));
+        CHECK(!search::keys::valid({{L"Ctrl+T",L"Ctrl+S"}}));
+        CHECK(!search::keys::valid({{L"Bogus",L"F2"}}));
+        for (const auto& b : search::keys::bindings) {
+            CHECK(search::keys::valid({{b.original,b.original}}));
+        }
+        p.keyEdits[L"Ctrl+T"] = L"F2";
+        CHECK(search::keys::valid(p.keyEdits));
         p.autoSuspendTimeoutSec = 900;
         p.historyCap = 1500;
         p.animationsEnabled = false;
@@ -202,6 +228,14 @@ int main() {
         CHECK(q.smartScreenEnabled == true);
         CHECK(q.phishingProtection == true);
         CHECK(q.downloadMaxConnections == 16);
+        CHECK(q.homeTheme == L"custom" && q.colorStart == L"#aBC123" && q.gradientDirection == L"vertical");
+        CHECK(!q.showBrand && q.homeLinks.size() == 1 && q.homeLinks.front().url == L"https://example.org/");
+        CHECK(q.keyEdits == p.keyEdits);
+        CHECK(search::keys::command(q.keyEdits,VK_F2,false,false,false) == CMD_NEW_TAB);
+        CHECK(search::keys::command(q.keyEdits,'T',true,false,false) == 0);
+        CHECK(search::keys::command(q.keyEdits,'T',true,true,false) == CMD_REOPEN_TAB);
+        CHECK(search::keys::command(q.keyEdits,'L',true,false,false) == CMD_FOCUS_ADDR);
+        CHECK(search::keys::command(q.keyEdits,'L',false,false,false) == 0);
         CHECK(q.autoSuspendTimeoutSec == 900);
         CHECK(q.historyCap == 1500);
         CHECK(q.animationsEnabled == false);

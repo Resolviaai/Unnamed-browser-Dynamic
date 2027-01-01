@@ -42,7 +42,7 @@ enum class HitKind {
     ScreenshotBtn, PdfPrintBtn, PdfSaveBtn,
     SideResizeEdge,
     SplitDivider, SplitDivider2,
-    BlankOmnibox,
+    BlankOmnibox, HomeLink, VoiceInput,
     BookmarksBarItem, BmOverflow,
     SuggestionItem,
     QuickItem,
@@ -168,6 +168,10 @@ struct ChromeState {
     bool activeInternal = false;
     bool activeIsPdf = false;
     bool addrEditing = false;
+    bool centerEditing = false;
+    bool listening = false;
+    float voiceLevel = 0;
+    std::wstring centerText;
     bool addrEmpty = true;
     bool findVisible = false;
     bool findEditing = false;
@@ -219,7 +223,7 @@ struct ChromeState {
     bool keyboardFocusVisible = false;
     bool animationsEnabled = true;
     bool reduceMotion = false;
-    bool showNativeTooltip = true;
+    bool showNativeTooltip = false; // owned popup above the page HWND
     int bookmarkPulseTrigger = 0;
     int downloadPulseTrigger = 0;
     // Output filled during render() so host may inspect or mirror tooltip.
@@ -237,6 +241,7 @@ struct LayoutMetrics {
     D2D1_RECT_F primaryWebRect{};
     D2D1_RECT_F secondaryWebRect{};
     D2D1_RECT_F splitDividerRect{};
+    D2D1_RECT_F homeBox{}, homeEdit{}, voiceButton{};
     D2D1_RECT_F addrPillRect{};
     D2D1_RECT_F addrEditRect{};
     D2D1_RECT_F findEditRect{};
@@ -514,9 +519,22 @@ public:
     LayoutMetrics computeLayout(float dipW, float dipH, const search::Preferences& prefs, const ChromeState& st) const {
         LayoutMetrics m{};
         m.client = D2D1::RectF(0, 0, dipW, dipH);
+        auto placeHome = [&]() {
+            const auto pane = m.primaryWebRect;
+            const float width = pane.right - pane.left;
+            const float height = pane.bottom - pane.top;
+            if (!st.activeIsBlank || width < 140 || height < 100) return;
+            const float cx = (pane.left + pane.right) * 0.5f;
+            const float cy = pane.top + height * 0.44f;
+            const float half = (std::min)(260.0f, (width - (width > 300 ? 64.0f : 16.0f)) * 0.5f);
+            m.homeBox = D2D1::RectF(cx-half, cy-24, cx+half, cy+24);
+            m.voiceButton = D2D1::RectF(cx+half-41, cy-16, cx+half-9, cy+16);
+            m.homeEdit = D2D1::RectF(cx-half+38, cy-9, m.voiceButton.left-6, cy+10);
+        };
         if (st.fullscreen) {
             m.stageRect = m.client;
             m.primaryWebRect = m.client;
+            placeHome();
             return m;
         }
         const bool animatingFold = (foldProgress_ > 0.002f && foldProgress_ < 0.998f);
@@ -524,7 +542,9 @@ public:
         m.sideRight = prefs.sidebarPosition == L"right";
         m.cards = prefs.layoutCards;
         const float gap = m.cards ? search_ui::kCardGap : 0.0f;
-        const float baseSideW = (float)std::clamp(prefs.columnWidth, (int)search_ui::kSideWidthMin, (int)search_ui::kSideWidthMax);
+        const float baseSideW = (std::min)((float)std::clamp(prefs.columnWidth,
+            (int)search_ui::kSideWidthMin, (int)search_ui::kSideWidthMax),
+            (std::max)(search_ui::kSideWidthMin, dipW - 230.0f));
         const float sideW = m.showSide ? baseSideW * (1.0f - foldProgress_) : 0.0f;
 
         if (m.showSide) {
@@ -594,6 +614,7 @@ public:
         } else {
             m.primaryWebRect = inner;
         }
+        placeHome();
         return m;
     }
 
@@ -1358,19 +1379,20 @@ private:
         const float door = search_ui::kDoorSize;
         const float navY = 11.0f; // doors 26px: 11..37, address pill starts at kStripHeight (44)
         const float sideW = sr.right - sr.left;
-        const bool narrow = (sideW < 156.0f); // Design.swift compact icon-strip mode
+        const bool narrow = (sideW < 160.0f); // Design.swift compact icon-strip mode
 
         // Resize edge hit target
         hits_.push_back({HitKind::SideResizeEdge, layout_.sideResizeRect, -1, {}});
 
         // Top helm buttons matching Side.swift
-        drawDoor(th, st, D2D1::RectF(sr.left + pad, navY, sr.left + pad + door, navY + door), HitKind::Back, "back", st.canBack, -1, false, L"Back (Alt+Left)");
-        drawDoor(th, st, D2D1::RectF(sr.left + pad + 28, navY, sr.left + pad + 28 + door, navY + door), HitKind::Fwd, "fwd", st.canFwd, -1, false, L"Forward (Alt+Right)");
-        if (!narrow) {
-            drawDoor(th, st, D2D1::RectF(sr.left + pad + 56, navY, sr.left + pad + 56 + door, navY + door),
+        drawDoor(th, st, D2D1::RectF(sr.left + pad, navY, sr.left + pad + door, navY + door), HitKind::Back, "back", st.canBack, -1, false, (std::wstring(L"Back (") + prefs.shortcut(L"Alt+Left") + L")").c_str());
+        drawDoor(th, st, D2D1::RectF(sr.left + pad + 28, navY, sr.left + pad + 28 + door, navY + door), HitKind::Fwd, "fwd", st.canFwd, -1, false, (std::wstring(L"Forward (") + prefs.shortcut(L"Alt+Right") + L")").c_str());
+        if (sideW >= 120) {
+            const float reloadX = sr.left + pad + (narrow ? 51 : 56);
+            drawDoor(th, st, D2D1::RectF(reloadX, navY, reloadX + door, navY + door),
                      HitKind::Reload, st.activeLoading ? "stop" : "reload", true, -1, false,
-                     st.activeLoading ? L"Stop (Esc)" : L"Reload (Ctrl+R)");
-            drawDoor(th, st, D2D1::RectF(sr.right - pad - 28 - door, navY, sr.right - pad - 28, navY + door),
+                     st.activeLoading ? L"Stop (Esc)" : (std::wstring(L"Reload (") + prefs.shortcut(L"Ctrl+R") + L")").c_str());
+            if (!narrow) drawDoor(th, st, D2D1::RectF(sr.right - pad - 28 - door, navY, sr.right - pad - 28, navY + door),
                      HitKind::Fold, "sidebar", true, -1, false, L"Fold sidebar");
         }
         drawDoor(th, st, D2D1::RectF(sr.right - pad - door, navY, sr.right - pad, navY + door),
@@ -1408,7 +1430,7 @@ private:
             D2D1_RECT_F bmRc = D2D1::RectF(trailX - 22.0f, addrRc.top + 3, trailX - 1.0f, addrRc.bottom - 3);
             drawDoor(th, st, bmRc, HitKind::AddrBookmark, st.activeBookmarked ? "bookmark_fill" : "bookmark",
                      true, -1, st.activeBookmarked,
-                     st.activeBookmarked ? L"Remove bookmark (Ctrl+Shift+B)" : L"Bookmark page (Ctrl+Shift+B)", 0.82f);
+                     st.activeBookmarked ? (std::wstring(L"Remove bookmark (") + prefs.shortcut(L"Ctrl+Shift+B") + L")").c_str() : (std::wstring(L"Bookmark page (") + prefs.shortcut(L"Ctrl+Shift+B") + L")").c_str(), 0.82f);
             trailX -= 22.0f;
         }
 
@@ -1619,7 +1641,7 @@ private:
 
             // Trailing audio/mute button & close cross
             float textRight = rr.right - 8.0f;
-            if (hov && !narrow) {
+            if (hov && rr.right - rr.left >= 82.0f) {
                 D2D1_RECT_F cr = D2D1::RectF(rr.right - 24.0f, ry + 3.0f, rr.right - 3.0f, ry + rowH - 3.0f);
                 hits_.push_back({HitKind::TabClose, cr, ti, {}});
                 if (isHover(st, HitKind::TabClose, ti)) fillRound(cr, 5.0f, st.pressed ? th.press : th.wash);
@@ -1637,8 +1659,9 @@ private:
                 textRight = ar.left - 2.0f;
             }
 
-            if (!narrow) {
+            if (textRight > mr.right + 16.0f) {
                 std::wstring label = t.title.empty() ? (t.isPrivate ? L"Private tab" : L"New tab") : t.title;
+                registerTooltip(st, HitKind::Tab, ti, rr, label.c_str());
                 auto titleCol = t.active ? th.ink : (prefs.tabsHighContrast ? th.ink : th.muted);
                 float alpha = (t.asleep && prefs.tabsDimSleeping && !t.active) ? 0.65f : 1.0f;
                 drawText(label, D2D1::RectF(mr.right + 8.0f, ry, (std::max)(mr.right + 9.0f, textRight), ry + rowH), fontTitle_.Get(), titleCol, alpha);
@@ -1655,10 +1678,10 @@ private:
             if (nha > 0.01f) fillRound(nr, 8.0f, (isHover(st, HitKind::NewTab) && st.pressed) ? th.press : th.hover, nha);
             drawFocusOutline(nr, 8.0f, th, st, HitKind::NewTab);
             drawIcon("plus", nr.left + 16.0f, (nr.top + nr.bottom) * 0.5f, isHover(st, HitKind::NewTab) ? th.ink : th.muted, 0.85f);
-            if (!narrow)
+            if (sideW >= 110.0f)
                 drawText(L"New tab", D2D1::RectF(nr.left + 32.0f, nr.top, nr.right - 8.0f, nr.bottom),
                          fontTitle_.Get(), isHover(st, HitKind::NewTab) ? th.ink : th.muted);
-            registerTooltip(st, HitKind::NewTab, -1, nr, L"New tab (Ctrl+T)");
+            registerTooltip(st, HitKind::NewTab, -1, nr, (std::wstring(L"New tab (") + prefs.shortcut(L"Ctrl+T") + L")").c_str());
         }
 
         // Crisp rounded scrollbar thumb inside virtualized tab rail when maxScrollY > 0 (BUG-35!)
@@ -1695,8 +1718,8 @@ private:
         // Bottom utility foot (quiet monochrome Search row + profile avatar dot)
         float fy = sr.bottom - search_ui::kFootHeight + 6.0f;
         float fx = sr.left + pad;
-        if (narrow) {
-            float gap = (std::max)(2.0f, ((sr.right - sr.left - 2 * pad) - 4 * door) / 3.0f);
+        if (sideW < pad * 2 + 7 * door + 6) {
+            const float gap = ((sr.right - sr.left - 2 * pad) - 4 * door) / 3.0f;
             drawDoor(th, st, D2D1::RectF(fx, fy, fx + door, fy + door), HitKind::FootDownloads, "download", true, -1, false, L"Downloads");
             drawDownloadBadgeOverlay(th, st, D2D1::RectF(fx, fy, fx + door, fy + door)); fx += door + gap;
             drawDoor(th, st, D2D1::RectF(fx, fy, fx + door, fy + door), HitKind::FootLayout, "top_layout", true, -1, false, L"Top tabs"); fx += door + gap;
@@ -1706,13 +1729,13 @@ private:
             const int count = 7;
             float gap = (std::max)(1.0f, ((sr.right - sr.left - 2 * pad) - count * door) / (float)(count - 1));
             drawDoor(th, st, D2D1::RectF(fx, fy, fx + door, fy + door), HitKind::FootBookmarks, "bookmark", true, -1, false, L"Bookmarks"); fx += door + gap;
-            drawDoor(th, st, D2D1::RectF(fx, fy, fx + door, fy + door), HitKind::FootHistory, "clock", true, -1, false, L"History (Ctrl+Y)"); fx += door + gap;
+            drawDoor(th, st, D2D1::RectF(fx, fy, fx + door, fy + door), HitKind::FootHistory, "clock", true, -1, false, (std::wstring(L"History (") + prefs.shortcut(L"Ctrl+Y") + L")").c_str()); fx += door + gap;
             D2D1_RECT_F dlRc = D2D1::RectF(fx, fy, fx + door, fy + door);
-            drawDoor(th, st, dlRc, HitKind::FootDownloads, "download", true, -1, false, L"Downloads (Ctrl+Shift+J)");
+            drawDoor(th, st, dlRc, HitKind::FootDownloads, "download", true, -1, false, (std::wstring(L"Downloads (") + prefs.shortcut(L"Ctrl+Shift+J") + L")").c_str());
             drawDownloadBadgeOverlay(th, st, dlRc); fx += door + gap;
             drawDoor(th, st, D2D1::RectF(fx, fy, fx + door, fy + door), HitKind::FootPasswords, "key", true, -1, false, L"Passwords"); fx += door + gap;
-            drawDoor(th, st, D2D1::RectF(fx, fy, fx + door, fy + door), HitKind::FootLayout, "top_layout", true, -1, false, L"Top strip (Ctrl+Shift+S)"); fx += door + gap;
-            drawDoor(th, st, D2D1::RectF(fx, fy, fx + door, fy + door), HitKind::FootSettings, "gear", true, -1, false, L"Settings (Ctrl+,)"); fx += door + gap;
+            drawDoor(th, st, D2D1::RectF(fx, fy, fx + door, fy + door), HitKind::FootLayout, "top_layout", true, -1, false, (std::wstring(L"Top strip (") + prefs.shortcut(L"Ctrl+Shift+S") + L")").c_str()); fx += door + gap;
+            drawDoor(th, st, D2D1::RectF(fx, fy, fx + door, fy + door), HitKind::FootSettings, "gear", true, -1, false, (std::wstring(L"Settings (") + prefs.shortcut(L"Ctrl+,") + L")").c_str()); fx += door + gap;
             drawProfileButton(th, st, D2D1::RectF(fx, fy, fx + door, fy + door));
         }
 
@@ -1927,7 +1950,12 @@ private:
             fillRound(r, rad, th.ground);
         }
         if (layout_.cards) {
-            strokeRound(r, rad, th.hairline, 1.0f);
+            const float pixel = 96.0f / (float)GetDpiForWindow(hwnd_);
+            auto snap = [pixel](float x) { return std::round(x / pixel) * pixel; };
+            const float half = pixel * 0.5f;
+            const auto edge = D2D1::RectF(snap(r.left)+half, snap(r.top)+half,
+                snap(r.right)-half, snap(r.bottom)-half);
+            strokeRound(edge, rad-half, th.hairline, pixel);
         }
         if (st.splitActive && layout_.splitDividerRect.right > layout_.splitDividerRect.left) {
             const auto dr = layout_.splitDividerRect;
@@ -1955,17 +1983,27 @@ private:
     void drawBlankStage(const search_ui::Theme& th, const search::Preferences& prefs, ChromeState& st,
                         D2D1_RECT_F r, float rad) {
         const std::wstring& theme = prefs.homeTheme;
-        bool lightOnTheme = false;
+        bool lightOnTheme = th.dark;
         if (theme == L"off") {
             fillRound(r, rad, th.ground);
         } else {
             D2D1_COLOR_F c0 = th.ground.d2d(), c1 = th.frame.d2d();
-            if (theme == L"aurora") { c0 = D2D1::ColorF(0.06f, 0.12f, 0.15f); c1 = D2D1::ColorF(0.17f, 0.32f, 0.39f); lightOnTheme = true; }
-            else if (theme == L"dusk") { c0 = D2D1::ColorF(0.17f, 0.06f, 0.33f); c1 = D2D1::ColorF(0.46f, 0.59f, 0.87f); lightOnTheme = true; }
-            else if (theme == L"paper") { c0 = D2D1::ColorF(0.965f, 0.945f, 0.905f); c1 = D2D1::ColorF(0.91f, 0.875f, 0.82f); }
-            else if (theme == L"forest") { c0 = D2D1::ColorF(0.07f, 0.30f, 0.29f); c1 = D2D1::ColorF(0.06f, 0.09f, 0.16f); lightOnTheme = true; }
-            // Reuse cached gradient brush unless theme or stage rect changed
-            std::wstring key = theme + (th.dark ? L":d" : L":l");
+            auto pair = [&](UINT32 start, UINT32 end) {
+                c0 = D2D1::ColorF(start); c1 = D2D1::ColorF(end);
+                lightOnTheme = (c0.r+c1.r)*.1063f + (c0.g+c1.g)*.3576f + (c0.b+c1.b)*.0361f < .56f;
+            };
+            if (theme == L"aurora") pair(0x0f2027, 0x2c5364);
+            else if (theme == L"dusk") pair(0x2b1055, 0x657fc7);
+            else if (theme == L"paper") pair(0xf6f1e7, 0xe8dfd1);
+            else if (theme == L"forest") pair(0x134e4a, 0x0f172a);
+            else if (theme == L"ocean") pair(0x082056, 0x087f91);
+            else if (theme == L"rose") pair(0xffe2e6, 0xe4d8fc);
+            else if (theme == L"graphite") pair(0x343842, 0x101114);
+            else if (theme == L"custom") pair(wcstoul(prefs.colorStart.c_str()+1,nullptr,16),
+                                               wcstoul(prefs.colorEnd.c_str()+1,nullptr,16));
+            const bool horizontal = prefs.gradientDirection == L"horizontal";
+            const bool vertical = prefs.gradientDirection == L"vertical";
+            std::wstring key = theme + (th.dark ? L":d" : L":l") + prefs.colorStart + prefs.colorEnd + prefs.gradientDirection;
             if (!gradCacheValid_ || gradThemeCache_ != key ||
                 gradRectCache_.left != r.left || gradRectCache_.top != r.top ||
                 gradRectCache_.right != r.right || gradRectCache_.bottom != r.bottom) {
@@ -1974,7 +2012,7 @@ private:
                 ComPtr<ID2D1GradientStopCollection> coll;
                 if (SUCCEEDED(target_->CreateGradientStopCollection(stops, 2, coll.GetAddressOf()))) {
                     target_->CreateLinearGradientBrush(
-                        D2D1::LinearGradientBrushProperties(D2D1::Point2F(r.left, r.top), D2D1::Point2F(r.right, r.bottom)),
+                        D2D1::LinearGradientBrushProperties(D2D1::Point2F(r.left, r.top), D2D1::Point2F(vertical ? r.left : r.right, horizontal ? r.top : r.bottom)),
                         coll.Get(), gradBrush_.GetAddressOf());
                 }
                 gradThemeCache_ = std::move(key);
@@ -1985,45 +2023,89 @@ private:
             else fillRound(r, rad, th.ground);
         }
 
-        float w = r.right - r.left;
-        float h = r.bottom - r.top;
-        if (w < 260 || h < 180) return;
+        if (theme == L"grid") {
+            for (float y = r.top + 16; y < r.bottom - 8; y += 22)
+                for (float x = r.left + 16; x < r.right - 8; x += 22)
+                    fillRound(D2D1::RectF(x,y,x+1.6f,y+1.6f),.8f,th.muted,.25f);
+        }
+        const auto omni = layout_.homeBox;
+        if (omni.right <= omni.left) return;
+        const auto pane = layout_.primaryWebRect;
+        const float w = pane.right - pane.left;
+        const float cx = (omni.left + omni.right) * 0.5f;
+        const float cy = (omni.top + omni.bottom) * 0.5f;
+        const auto inkCol = lightOnTheme ? search_ui::rgba(1,1,1,.96f) : search_ui::rgba(.08f,.09f,.12f,1);
+        const auto mutedCol = lightOnTheme ? search_ui::rgba(1,1,1,.85f) : search_ui::rgba(.12f,.13f,.16f,.90f);
+        const auto boxBg = lightOnTheme ? search_ui::rgba(1,1,1,.12f) : search_ui::rgba(1,1,1,.60f);
+        const auto boxBorder = lightOnTheme ? search_ui::rgba(1,1,1,.26f) : search_ui::rgba(0,0,0,.18f);
+        if ((prefs.showBrand || st.activePrivate) && cy - 66 > pane.top)
+            drawText(st.activePrivate ? L"Private browsing" : L"SAPPION",
+                     D2D1::RectF(pane.left, cy-66, pane.right, cy-30), fontHero_.Get(), inkCol);
 
-        auto inkCol = lightOnTheme ? search_ui::rgba(1, 1, 1, 0.92f) : th.ink;
-        auto mutedCol = lightOnTheme ? search_ui::rgba(1, 1, 1, 0.72f) : th.muted;
-        auto boxBg = lightOnTheme ? search_ui::rgba(1, 1, 1, 0.12f) : th.fieldBg;
-        auto boxBorder = lightOnTheme ? search_ui::rgba(1, 1, 1, 0.24f) : th.hairline;
-
-        float cx = (r.left + r.right) * 0.5f;
-        float cy = r.top + h * 0.44f;
-        float boxW = (std::min)(520.0f, w - 64.0f);
-        float boxH = 48.0f;
-
-        drawText(st.activePrivate ? L"Private browsing" : L"Search",
-                 D2D1::RectF(cx - 180, cy - 66, cx + 180, cy - 30), fontHero_.Get(), inkCol);
-
-        D2D1_RECT_F omni = D2D1::RectF(cx - boxW * 0.5f, cy - boxH * 0.5f, cx + boxW * 0.5f, cy + boxH * 0.5f);
         hits_.push_back({HitKind::BlankOmnibox, omni, -1, {}});
-        float oha = hoverAlpha(HitKind::BlankOmnibox, -1);
-        D2D1_RECT_F domni = (isHover(st, HitKind::BlankOmnibox) && st.pressed) ? scaleRectCenter(omni, 0.99f) : omni;
-        fillRound(domni, 14.0f, oha > 0.01f ? (lightOnTheme ? search_ui::rgba(1,1,1,0.16f) : th.hover) : boxBg);
-        strokeRound(domni, 14.0f, oha > 0.01f ? (lightOnTheme ? search_ui::rgba(1,1,1,0.40f) : th.focusRing) : boxBorder, 1.0f);
-        drawFocusOutline(domni, 14.0f, th, st, HitKind::BlankOmnibox);
-        drawIcon("search", domni.left + 22.0f, cy, mutedCol, 1.0f);
-        drawText(st.activePrivate ? L"Search privately or enter an address" : L"Search or enter address",
-                 D2D1::RectF(domni.left + 40.0f, domni.top, domni.right - 68.0f, domni.bottom), fontTitle_.Get(), mutedCol);
-        D2D1_RECT_F kc = D2D1::RectF(domni.right - 60.0f, cy - 11.0f, domni.right - 14.0f, cy + 11.0f);
-        fillRound(kc, 6.0f, lightOnTheme ? search_ui::rgba(1,1,1,0.12f) : th.tile);
-        drawText(L"Ctrl+L", kc, fontMicro_.Get(), mutedCol);
+        const bool hover = isHover(st, HitKind::BlankOmnibox);
+        fillRound(omni, 14, st.centerEditing ? th.ground : boxBg);
+        strokeRound(omni, 14, st.centerEditing ? th.focusRing : hover ? mutedCol : boxBorder, st.centerEditing ? 1.5f : 1);
+        drawIcon("search", omni.left + 21, cy, st.centerEditing ? th.muted : mutedCol, 1);
+        if (!st.centerEditing && !st.listening) {
+            const wchar_t* hint = st.activePrivate ? L"Search privately or enter an address" : L"Search or enter address";
+            drawText(st.centerText.empty() ? hint : st.centerText.c_str(),
+                     layout_.homeEdit, fontTitle_.Get(), st.centerText.empty() ? mutedCol : inkCol);
+        }
+        const auto mic = layout_.voiceButton;
+        const float mx = (mic.right + mic.left)*.5f;
+        auto mc = st.centerEditing ? th.ink : inkCol;
+        hits_.push_back({HitKind::VoiceInput, mic, -1, {}});
+        registerTooltip(st, HitKind::VoiceInput, -1, mic, st.listening ? L"Stop dictation" : L"Dictate a search");
+        if (isHover(st, HitKind::VoiceInput)) fillRound(mic, 16, mc, .12f);
+        if (st.listening) {
+            fillRound(D2D1::RectF(mx-5,cy-5,mx+5,cy+5), 2, mc);
+            drawText(L"Listening…", layout_.homeEdit, fontTitle_.Get(), inkCol);
+            const int columns = (int)(std::min)(15.0f, (omni.right - omni.left - 180) / 8);
+            for (int i = -columns; i <= columns; ++i) {
+                const float x = mx - 32 - (columns-i)*4.0f;
+                const float wave = st.reduceMotion ? .5f : .7f + .3f * std::cos((float)i * 1.35f);
+                const int height = (int)(st.voiceLevel * 4 * wave * (1 - std::abs(i)/(columns+1.0f)));
+                for (int j = -height; j <= height; ++j)
+                    fillRound(D2D1::RectF(x-1, cy+j*3-1, x+1, cy+j*3+1), 1, inkCol);
+            }
+        } else {
+            strokeRound(D2D1::RectF(mx-3,cy-8,mx+3,cy+2),3,mc,1.45f);
+            brush_->SetColor(mc.d2d());
+            target_->PushAxisAlignedClip(D2D1::RectF(mx-8,cy-1,mx+8,cy+7),D2D1_ANTIALIAS_MODE_ALIASED);
+            target_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(mx,cy-1),6,6),brush_.Get(),1.45f);
+            target_->PopAxisAlignedClip();
+            line(mx,cy+5,mx,cy+8,mc,1.45f);
+        }
+        // User-defined links remain local and make no background requests.
+        if (!st.activePrivate && !prefs.homeLinks.empty()) {
+            const int count = (int)prefs.homeLinks.size();
+            const int cols = (std::min)(count,(std::max)(1,(int)((w-16)/80)));
+            const float start = omni.bottom + (prefs.homeGrid && w > 480 ? 60 : 16);
+            for (int i = 0; i < count; ++i) {
+                const auto& link = prefs.homeLinks[i];
+                const int n = (std::min)(cols, count - (i/cols)*cols);
+                const float x = cx + ((i%cols) - (n-1)*.5f)*80;
+                const float y = start + (i/cols)*72;
+                if (y + 62 > pane.bottom) break;
+                const auto rc = D2D1::RectF(x-38,y,x+38,y+62);
+                hits_.push_back({HitKind::HomeLink,rc,i,{}});
+                if (isHover(st,HitKind::HomeLink,i)) fillRound(rc,10,inkCol,.10f);
+                fillRound(D2D1::RectF(x-17,y+3,x+17,y+37),17,boxBg);
+                drawText(std::wstring(1,(wchar_t)towupper(link.name.front())),D2D1::RectF(x-17,y+3,x+17,y+37),fontTitleCenter_.Get(),inkCol);
+                drawText(link.name,D2D1::RectF(x-36,y+39,x+36,y+58),fontSmallCenter_.Get(),mutedCol);
+                registerTooltip(st,HitKind::HomeLink,i,rc,link.name.c_str());
+            }
+        }
 
         // Quiet shortcut hints row (measured keycap widths, fixes fragile index check!)
-        if (prefs.homeGrid) {
+        if (prefs.homeGrid && (prefs.homeLinks.empty() || w > 480) && omni.bottom + 42 < pane.bottom) {
             struct Hint { const wchar_t* key; const wchar_t* label; };
-            static constexpr Hint kHints[] = {
-                {L"Ctrl+T", L"New tab"},
-                {L"Ctrl+K", L"Switch"},
-                {L"Ctrl+Shift+N", L"Private"},
-                {L"Ctrl+,", L"Settings"},
+            const Hint kHints[] = {
+                {prefs.shortcut(L"Ctrl+T"), L"New tab"},
+                {prefs.shortcut(L"Ctrl+K"), L"Switch"},
+                {prefs.shortcut(L"Ctrl+Shift+N"), L"Private"},
+                {prefs.shortcut(L"Ctrl+,"), L"Settings"},
             };
             float keyW[4]{}, itemW[4]{}, totalW = 0.0f;
             for (int i = 0; i < 4; ++i) {

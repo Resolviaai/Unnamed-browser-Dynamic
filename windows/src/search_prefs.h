@@ -5,6 +5,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include "shortcuts.h"
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -606,7 +607,8 @@ inline std::wstring PrettyUrl(std::wstring_view url) {
 }
 
 inline bool IsInternalUrl(std::wstring_view url) {
-    return StartsWithIgnoreCaseAscii(url, L"search://") || EqualsIgnoreCaseAscii(url, L"chrome://extensions");
+    return StartsWithIgnoreCaseAscii(url, L"search://") || StartsWithIgnoreCaseAscii(url, L"sappion://") ||
+           EqualsIgnoreCaseAscii(url, L"chrome://extensions");
 }
 
 inline bool IsLoopbackHost(std::wstring_view host) noexcept {
@@ -706,7 +708,7 @@ inline bool IsLikelyDirectUrl(std::wstring_view input) {
     while (!input.empty() && std::iswspace(input.back())) input.remove_suffix(1);
     if (input.empty() || input == L"about:blank") return true;
     if (EqualsIgnoreCaseAscii(input, L"chrome://extensions")) return true;
-    if (StartsWithIgnoreCaseAscii(input, L"search://")) return true;
+    if (IsInternalUrl(input)) return true;
     if (StartsWithIgnoreCaseAscii(input, L"http://") ||
         StartsWithIgnoreCaseAscii(input, L"https://") ||
         StartsWithIgnoreCaseAscii(input, L"file://")) return true;
@@ -754,6 +756,7 @@ inline std::wstring NormalizeAddress(std::wstring_view input,
     if (input.empty() || EqualsIgnoreCaseAscii(input, L"about:blank")) return L"about:blank";
     std::wstring s(input);
     if (EqualsIgnoreCaseAscii(s, L"chrome://extensions")) return L"search://settings/extensions";
+    if (StartsWithIgnoreCaseAscii(s, L"sappion://")) return L"search://" + s.substr(10);
     if (StartsWithIgnoreCaseAscii(s, L"search://")) return s;
     if (StartsWithIgnoreCaseAscii(s, L"http://"))
         return httpsFirst ? upgradeToHttps(s, httpExceptions, true) : s;
@@ -770,6 +773,31 @@ inline std::wstring NormalizeAddress(std::wstring_view input,
 }
 
 // ------------------------------------------------------------------ Preferences (Prefs.swift)
+struct HomeLink {
+    std::wstring name, url;
+};
+
+inline bool ValidThemeColor(std::wstring_view color) {
+    return color.size() == 7 && color.front() == L'#' &&
+        color.find_first_not_of(L"0123456789abcdefABCDEF", 1) == color.npos;
+}
+
+inline bool ReadHomeLinks(const Json& list, std::vector<HomeLink>& links) {
+    if (list.type != Json::Arr || list.arr.size() > 6) return false;
+    std::vector<HomeLink> clean;
+    for (auto& entry : list.arr) {
+        HomeLink link{entry.getWStr("name"), entry.getWStr("url")};
+        if (link.name.empty() || link.name.size() > 24 || link.url.size() > 2048 ||
+            !link.url.starts_with(L"https://") || HostOfUrl(link.url).empty() ||
+            link.url.find_first_of(L"\\@") != link.url.npos ||
+            std::any_of(link.url.begin(), link.url.end(), [](wchar_t c) { return c <= 32 || c == 127; }) ||
+            std::any_of(link.name.begin(), link.name.end(), [](wchar_t c) { return c < 32; })) return false;
+        clean.push_back(std::move(link));
+    }
+    links = std::move(clean);
+    return true;
+}
+
 struct Preferences {
     // Appearance
     std::wstring look = L"system";            // light, dark, system
@@ -787,7 +815,12 @@ struct Preferences {
     bool tabsDimSleeping = true;
     std::wstring glyph = L"icons";            // icons, letters
     std::wstring pinCorner = L"rounded";      // sharp, boxy, rounded, round
-    std::wstring homeTheme = L"off";          // off, minimal, aurora, dusk, paper, grid
+    std::wstring homeTheme = L"off";
+    std::wstring colorStart = L"#112638", colorEnd = L"#336a73", gradientDirection = L"diagonal";
+    bool showBrand = true;
+    std::vector<HomeLink> homeLinks;
+    keys::Overrides keyEdits;
+    const wchar_t* shortcut(const wchar_t* original) const { return keys::label(keyEdits, original); }
     bool homeGrid = true;
     bool bookmarksBar = false;
     bool pagesDusk = false;
@@ -900,7 +933,18 @@ struct Preferences {
         tabsDimSleeping = j.getBool("tabs.sleep.dim", tabsDimSleeping);
         assignEnum("glyph", glyph, {L"icons", L"letters"});
         assignEnum("pins.corner", pinCorner, {L"sharp", L"boxy", L"rounded", L"round"});
-        assignEnum("home.theme", homeTheme, {L"off", L"minimal", L"aurora", L"dusk", L"paper", L"grid"});
+        assignEnum("home.theme", homeTheme, {L"off", L"minimal", L"aurora", L"dusk", L"paper", L"forest", L"grid", L"ocean", L"rose", L"graphite", L"custom"});
+        if (ValidThemeColor(j.getWStr("home.start"))) colorStart = j.getWStr("home.start");
+        if (ValidThemeColor(j.getWStr("home.end"))) colorEnd = j.getWStr("home.end");
+        assignEnum("home.direction", gradientDirection, {L"diagonal", L"horizontal", L"vertical"});
+        showBrand = j.getBool("home.brand", showBrand);
+        if (const auto* links = j.get("home.links")) ReadHomeLinks(*links, homeLinks);
+        if (const auto* keysJson = j.get("keyboard.bindings"); keysJson && keysJson->type == Json::Obj) {
+            keys::Overrides edits;
+            for (const auto& [original, v] : keysJson->obj)
+                edits.emplace(Utf8ToWide(original), Utf8ToWide(v.str));
+            if (keys::valid(edits)) keyEdits = std::move(edits);
+        }
         homeGrid = j.getBool("home.grid", homeGrid);
         bookmarksBar = j.getBool("bookmarks.bar", bookmarksBar);
         pagesDusk = j.getBool("pages.dusk", pagesDusk);
@@ -1017,6 +1061,19 @@ struct Preferences {
         j.obj["glyph"] = Json::makeWStr(glyph);
         j.obj["pins.corner"] = Json::makeWStr(pinCorner);
         j.obj["home.theme"] = Json::makeWStr(homeTheme);
+        j.obj["home.start"] = Json::makeWStr(colorStart);
+        j.obj["home.end"] = Json::makeWStr(colorEnd);
+        j.obj["home.direction"] = Json::makeWStr(gradientDirection);
+        j.obj["home.brand"] = Json::makeBool(showBrand);
+        auto& links = j.obj["home.links"] = Json::makeArr();
+        for (const auto& link : homeLinks) {
+            auto item = Json::makeObj();
+            item.obj["name"] = Json::makeWStr(link.name);
+            item.obj["url"] = Json::makeWStr(link.url);
+            links.arr.push_back(std::move(item));
+        }
+        auto& edits = j.obj["keyboard.bindings"] = Json::makeObj();
+        for (const auto& [original, key] : keyEdits) edits.obj[WideToUtf8(original)] = Json::makeWStr(key);
         j.obj["home.grid"] = Json::makeBool(homeGrid);
         j.obj["bookmarks.bar"] = Json::makeBool(bookmarksBar);
         j.obj["pages.dusk"] = Json::makeBool(pagesDusk);
@@ -1133,12 +1190,23 @@ struct Preferences {
         else if (key == "tabs.sleep.dim" && val.type == Json::Bool) tabsDimSleeping = val.b;
         else if (key == "glyph") return applyEnum(glyph, {L"icons", L"letters"});
         else if (key == "pins.corner") return applyEnum(pinCorner, {L"sharp", L"boxy", L"rounded", L"round"});
-        else if (key == "home.theme") return applyEnum(homeTheme, {L"off", L"minimal", L"aurora", L"dusk", L"paper", L"grid"});
+        else if (key == "home.theme") return applyEnum(homeTheme, {L"off", L"minimal", L"aurora", L"dusk", L"paper", L"forest", L"grid", L"ocean", L"rose", L"graphite", L"custom"});
+        else if (key == "home.start" || key == "home.end") {
+            auto color = Utf8ToWide(val.str);
+            if (!ValidThemeColor(color)) return false;
+            (key == "home.start" ? colorStart : colorEnd) = color;
+        }
+        else if (key == "home.direction") return applyEnum(gradientDirection, {L"diagonal", L"horizontal", L"vertical"});
+        else if (key == "home.brand" && val.type == Json::Bool) showBrand = val.b;
+        else if (key == "home.links") return ReadHomeLinks(val, homeLinks);
         else if (key == "home.grid" && val.type == Json::Bool) homeGrid = val.b;
         else if (key == "bookmarks.bar" && val.type == Json::Bool) bookmarksBar = val.b;
         else if (key == "pages.dusk" && val.type == Json::Bool) pagesDusk = val.b;
         else if (key == "ui.animations" && val.type == Json::Bool) animationsEnabled = val.b;
-        else if ((key == "ui.reduceMotion" || key == "motion.reduce") && val.type == Json::Bool) reduceMotion = val.b;
+        else if ((key == "ui.reduceMotion" || key == "motion.reduce") && val.type == Json::Bool) {
+            reduceMotion = val.b;
+            if (key == "motion.reduce") animationsEnabled = !val.b;
+        }
         else if (key == "start.fresh" && val.type == Json::Bool) {
             startFresh = val.b;
             startupSessionRestore = !val.b;
