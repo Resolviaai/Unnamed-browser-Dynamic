@@ -10,6 +10,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from memory_report import process_table, report, roots, sample
+
 
 class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -27,16 +30,17 @@ class Fixture(BaseHTTPRequestHandler):
 
 
 def report_memory(proc):
-    # Sample only the subprocess group owned by this test. PSS apportions
-    # shared libraries among the processes using them instead of double counting.
+    # The process group also includes Xvfb, dbus and the launcher.
+    # Anchor the measurement at the actual shell, including sandbox descendants.
     for line in proc.stdout:
         if line.strip() not in ("live", "sleeping"):
             continue
-        rows = subprocess.check_output(["ps", "--cols", "160", "-eo", "pgid=,comm=,pss="], text=True)
-        group = [row.split() for row in rows.splitlines() if row.split()[0] == str(proc.pid)]
-        kib = sum(int(row[-1]) for row in group if row[-1].isdigit())
-        renderers = sum(row[1].startswith("WebKitWeb") for row in group)
-        print(f"{line.strip()}: {kib / 1024:.1f} MiB group PSS, {renderers} WebKit renderers", flush=True)
+        table = process_table()
+        matches = roots(table, "browser-smoke", proc.pid)
+        if len(matches) != 1:
+            print("Browser PID unavailable for sample", file=sys.stderr)
+            continue
+        report(sample(table, matches[0]), line.strip())
 
 
 def run(dbus, xvfb, browser, port):

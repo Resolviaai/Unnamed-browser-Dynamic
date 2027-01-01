@@ -70,6 +70,14 @@ Measure the full process tree, including WebKit renderers and network helpers. T
 
 The sweep skips the foreground page, loading pages, audible pages, failed loads, tabs with detected editing keys and tabs that submitted non-GET requests. These checks cannot detect every change made inside a site. Save important drafts before leaving a tab. Pages can lose transient state or need a connection to resume.
 
+#### Measure one running browser
+
+Run `python3 linux/memory_report.py` from this checkout while SAPPION is open. If there are multiple instances, select the current shell with `--pid <dynamic-browser PID>`. The PID changes when the browser restarts. The reporter also works against the installed Ubuntu package. It is a standalone script in the repository.
+
+The final line sums [proportional set size (PSS)](https://docs.kernel.org/filesystems/proc.html) for that shell and its descendants, including sandbox helpers. PSS divides shared pages among the processes that use them. Adding the displayed RSS values can count shared memory more than once. Unrelated WebKit instances, Python, Brave and the test display are outside the tree. An unreadable or exited process produces a partial result. Use the normal desktop user and retry if necessary.
+
+For comparable snapshots, record the number of tabs and repeat with the same pages open, after at least eleven minutes with one eligible background tab, and after returning to that tab. A single reading cannot show a leak.
+
 ### Content filters
 
 Open **Content filters** in the toolbar. Paste up to 64 comma-separated exact ASCII hostnames, for example `ads.example.org, metrics.example.org`, then choose **Apply**. Reload existing pages. Apply an empty list and reload to turn filtering off. Each window has an independent list.
@@ -78,7 +86,7 @@ WebKit compiles a bounded set of third-party HTTP(S) blocking rules locally. Wil
 
 ### Test coverage
 
-The portable policy test covers navigation, unsafe search input and rule generation. The separate GTK smoke test checks blank windows defer network session creation, sessions remain ephemeral, filter compilation and removal complete, and a loopback fixture loads. It also fast-forwards the idle timestamp, checks foreground and draft protection, and verifies sleep, restore, history and close. Two pages on the same loopback origin exercise the foreground and sleeping paths. Use `SAPPION_MEMORY_SAMPLE=1 ctest -V --test-dir build/linux` with procps installed to compare the test process group’s proportional set size and renderer count before and after sleep. This includes Xvfb and test helpers. It is a diagnostic, not a site-independent memory target.
+The portable policy test covers navigation, unsafe search input and rule generation. The separate GTK smoke test checks blank windows defer network session creation, sessions remain ephemeral, filter compilation and removal complete, and a loopback fixture loads. It also fast-forwards the idle timestamp, checks foreground and draft protection, and verifies sleep, restore, history and close. Two pages on the same loopback origin exercise the foreground and sleeping paths. Use `SAPPION_MEMORY_SAMPLE=1 ctest -V --test-dir build/linux` to compare the browser process tree’s PSS and renderer count before and after sleep. The measurement excludes the test launcher, Xvfb and unrelated processes. Results depend on the pages and graphics stack.
 
 To generate the Debian package after passing tests on Ubuntu, install `dpkg-dev` and run `(cd build/linux && cpack -G DEB)`. The package includes only the production binary, desktop files, license and documentation.
 

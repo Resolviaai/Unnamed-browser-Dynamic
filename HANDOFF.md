@@ -1,8 +1,14 @@
 # SAPPION · 1 January 2027
 
-## Latest checkpoint · Linux prerelease and Windows follow-up · 1 January 2027
+## Linux memory measurement follow-up · 1 January 2027
 
-Start here. The older installed hashes, private repository assumptions and native Password Manager dialog notes below are historical. The public [Linux prerelease](https://github.com/Resolviaai/Unnamed-browser-Dynamic/releases/tag/v1.0.32-linux.1) targets commit 439bddb. Read [the combined changelog](CHANGELOG.md) for the platform split. The macOS upstream VERSION file is unchanged.
+The screenshot identifies dynamic-browser as the native shell at 35.4 MB. Brave accounts for the 823.8 MB row. The grouped 556.9 MB WebKit entry does not establish parentage. Python is a build/test helper here. Use `python3 linux/memory_report.py` from an updated checkout while the browser runs to count only its descendants. The script also works with the existing release and reads process statistics only. The release binary is unchanged.
+
+The latest optional test sampler uses browser-tree PSS instead of the older whole test process group. With an isolated 4 GiB systemd MemoryMax limit under WSL2/Xvfb, two loopback tabs fell from 499.2 to 458.8, 506.2 to 466.6 and 502.6 to 466.6 MiB as one renderer slept. A simultaneous unrelated instance stayed outside the measured tree. A separate one-page run of the released binary measured 435.3 MiB. These are local observations. The cap does not emulate an entire 4 GB laptop or its graphics driver. Obtain before/after snapshots on the actual machine and original pages to diagnose any remaining growth.
+
+## Linux prerelease and Windows follow-up · 1 January 2027
+
+The older installed hashes, private repository assumptions and native Password Manager dialog notes below are historical. The public [Linux prerelease](https://github.com/Resolviaai/Unnamed-browser-Dynamic/releases/tag/v1.0.32-linux.1) targets commit 439bddb. Read [the combined changelog](CHANGELOG.md) for the platform split. The macOS upstream VERSION file is unchanged.
 
 ### Linux
 
