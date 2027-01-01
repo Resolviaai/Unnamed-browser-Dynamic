@@ -1045,6 +1045,21 @@ static wchar_t MenuGlyph(int id) {
     case CMD_COPY_URL: case CMD_POPUP_TAB_DUP: return 0xE8C8;
     case CMD_POPUP_TAB_CLOSE: case CMD_POPUP_GRP_CLOSE: return 0xE711;
     case CMD_POPUP_TAB_MUTE: return 0xE74F;
+    case CMD_PAGE_BACK: return 0xE72B;
+    case CMD_PAGE_FWD: return 0xE72A;
+    case CMD_PAGE_RELOAD: return 0xE72C;
+    case CMD_PAGE_SAVE: return 0xE792;
+    case CMD_PAGE_PRINT: return 0xE749;
+    case CMD_PAGE_SEARCH_SELECTION: return 0xE721;
+    case CMD_PAGE_COPY_LINK: case CMD_PAGE_COPY_LINK_TEXT: case CMD_PAGE_COPY_SELECTION: return 0xE8C8;
+    case CMD_PAGE_OPEN_LINK_NEW: case CMD_PAGE_OPEN_IMAGE_NEW: return 0xE8A7;
+    case CMD_PAGE_OPEN_LINK_PRIVATE: return 0xE72E;
+    case CMD_PAGE_COPY_IMAGE: return 0xE8B9;
+    case CMD_PAGE_COPY_IMAGE_URL: return 0xEA37;
+    case CMD_PAGE_SAVE_IMAGE: return 0xE896;
+    case CMD_PAGE_PASTE_GO: return 0xE70D;
+    case CMD_PAGE_INSPECT: return 0xED62;
+    case CMD_PAGE_FULLSCREEN: return 0xE740;
     default: return 0;
     }
 }
