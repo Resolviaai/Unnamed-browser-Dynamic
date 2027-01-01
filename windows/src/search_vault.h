@@ -521,22 +521,23 @@ public:
         struct HandleGuard {
             HANDLE h;
             ~HandleGuard() noexcept { if (h) CloseHandle(h); }
-        } evtGuard{doneEvent};
+        };
 
         struct CompletionHandler final : Microsoft::WRL::RuntimeClass<
             Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
             ResultHandler,
             Microsoft::WRL::FtmBase> {
-            explicit CompletionHandler(HANDLE ev) : ev_(ev) {}
+            explicit CompletionHandler(HANDLE ev) : ev_{ev} {}
             HRESULT STDMETHODCALLTYPE Invoke(ResultOp*, AsyncStatus) override {
-                SetEvent(ev_);
+                SetEvent(ev_.h);
                 return S_OK;
             }
         private:
-            HANDLE ev_;
+            HandleGuard ev_; // A late completion can outlive the synchronous wait.
         };
 
         auto handler = Microsoft::WRL::Make<CompletionHandler>(doneEvent);
+        if (!handler) { CloseHandle(doneEvent); return HelloStatus::Error; }
         hr = op->put_Completed(handler.Get());
         if (FAILED(hr)) return HelloStatus::Error;
 

@@ -856,7 +856,7 @@ function renderPasswordsSection() {
   return `<div class="page-title">Passwords</div>
     <div class="page-sub">SAPPION Password Manager for <bdi>${esc(STATE.profileName || 'this profile')}</bdi> · unlocked in this tab</div>
     <div class="card">
-      <div class="profile-card">${ICONS.lock}<div class="row-info"><div class="row-title">SAPPION Password Manager</div><div class="row-desc">Saved logins are encrypted with Windows DPAPI and bound to this profile. Lock the manager when you are done.</div></div>
+      <div class="profile-card">${ICONS.lock}<div class="row-info"><div class="row-title">SAPPION Password Manager</div><div class="row-desc">Saved logins are encrypted with Windows DPAPI and bound to this profile. Leaving this panel or switching tabs locks the manager.</div></div>
         <button class="btn" data-action="send" data-rpc="managerLock">Lock manager</button></div>
     </div>
     <div class="group-label">Saved logins (${entries.length})</div>)SHTML")
@@ -1314,12 +1314,17 @@ document.addEventListener('input', ev => {
   }
 });
 
-window.chrome?.webview?.addEventListener('message', event => {
-  const data = event.data;
+function hydrateInternalPage(data) {
   if (!data || typeof data !== 'object') return;
   if (data.route && (data.route !== STATE.route || data.page !== STATE.page)) {
     STATE.profileName='';
     STATE.homeImage='';
+    STATE.managerUnlocked=false;
+    STATE.managerEntries=[];
+    STATE.pmEditIndex=-1;
+    STATE.pmShow=false;
+    STATE.pmQuery='';
+    STATE.pmReveal=null;
     STATE.helloAvailable=false;
     for (const key of ['history','bookmarks','downloads','archive','profiles','spaces','permissions','httpExceptions'])
       STATE[key] = [];
@@ -1346,7 +1351,7 @@ window.chrome?.webview?.addEventListener('message', event => {
   if (data.history) { STATE.history = data.history; const alive = new Set(data.history.map(h => h.url)); STATE.histSel = STATE.histSel.filter(u => alive.has(u)); }
   if (typeof data.managerUnlocked === 'boolean') {
     STATE.managerUnlocked = data.managerUnlocked;
-    if (!data.managerUnlocked) { STATE.managerEntries = []; STATE.pmEditIndex = -1; STATE.pmReveal = null; STATE.pmShow = false; }
+    if (!data.managerUnlocked) { STATE.pmQuery=''; STATE.managerEntries = []; STATE.pmEditIndex = -1; STATE.pmReveal = null; STATE.pmShow = false; }
   }
   if (Array.isArray(data.managerEntries)) STATE.managerEntries = data.managerEntries;
   if (data.managerReveal) STATE.pmReveal = data.managerReveal;
@@ -1374,7 +1379,8 @@ window.chrome?.webview?.addEventListener('message', event => {
   if (data.version) STATE.version = data.version;
   if (data.toast) toast(data.toast);
   render();
-});
+}
+window.chrome?.webview?.addEventListener('message', event => hydrateInternalPage(event.data));
 
 const sp = new URLSearchParams(location.search);
 if (sp.get('route')) STATE.route = sp.get('route');

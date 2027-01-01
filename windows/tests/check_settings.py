@@ -90,8 +90,10 @@ try {
     if(!document.querySelector('[data-rpc="'+rpc+'"]')) throw Error('missing unlocked '+rpc);
   if(!document.querySelector('#pmForm')||!document.querySelector('[data-action="confirmEraseLogins"]')||
      !document.querySelector('[data-action="pmEdit"]')) throw Error('manager form');
-  STATE.managerUnlocked=false;
-  STATE.managerEntries=[];
+  STATE.pmQuery='alice';
+  STATE.pmReveal={index:0,password:'fixture'};
+  hydrateInternalPage({route:'settings',page:'themes'});
+  if(STATE.managerUnlocked || STATE.managerEntries.length || STATE.pmReveal || STATE.pmQuery) throw Error('manager did not relock');
   render();
   STATE.page='notifications';
   STATE.permissions=[{host:'https://sample.test',kind:'notifications',decision:'allow'}];

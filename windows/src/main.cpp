@@ -226,7 +226,6 @@ static search::SpaceStore g_spaces;
 static search::TabGroupStore g_tabGroups;
 static search::BookmarkStore g_bookmarks;
 static search::HistoryStore g_history;
-static std::unique_ptr<search::logins::Store> g_logins; // per-profile SAPPION Password Manager store
 static search::CurtainStore g_curtain;
 static search::PermissionStore g_permissions;
 static search::Shield g_shield;
@@ -350,9 +349,15 @@ struct Tab {
     // Per-tab, in-memory drafts. Never serialize typed but unsubmitted text.
     std::wstring centerDraft, addressDraft;
     std::set<std::wstring> privateNotices;
-    bool managerUnlocked = false; // Password Manager unlocked in this tab after Hello (session-scoped)
+    std::unique_ptr<search::logins::Store> manager; // loaded only after Windows verification
     int managerRevealIndex = -1;  // one-shot: entry whose password the next hydrate may show
     std::wstring managerRevealText;
+    void lockManager() {
+        manager.reset();
+        managerRevealIndex = -1;
+        search::vault_detail::SecureZeroWStr(managerRevealText);
+        managerRevealText.clear();
+    }
     std::wstring findTerm;
     std::wstring internalRoute = L"settings";
     std::wstring internalPage = L"general";
@@ -526,10 +531,12 @@ static void SaveBookmarks() {
     g_bookmarks.save(g_profilePaths.bookmarksFile());
     MarkChromeDirty();
 }
-static bool SaveLogins() {
-    if (g_bench || !g_logins) return false;
+static bool CommitLogins(Tab* tab, search::logins::Store& updated) {
+    if (g_bench || !tab->manager || tab != ActiveTab()) return false;
     g_profilePaths.ensureDirectories();
-    return g_logins->save(g_profilePaths.loginsFile());
+    if (!updated.save(g_profilePaths.loginsFile())) return false;
+    *tab->manager=std::move(updated);
+    return true;
 }
 static void SaveHistoryAsync(bool immediate = false) {
     if (g_bench) return;
@@ -646,14 +653,7 @@ static void LoadActiveProfileStores() {
     g_curtain.load(g_profilePaths.readCurtainFile());
     g_permissions.clearAll();
     g_permissions.load(g_profilePaths.readPermissionsFile());
-    for (auto& t : g_tabs) if (t) { // profile switch re-locks every tab's Password Manager
-        t->managerUnlocked = false;
-        t->managerRevealIndex = -1;
-        search::vault_detail::SecureZeroWStr(t->managerRevealText);
-        t->managerRevealText.clear();
-    }
-    g_logins = std::make_unique<search::logins::Store>(g_profiles.activeProfileId);
-    g_logins->read(g_profilePaths.loginsFile()); // missing file = empty store; undecryptable file stays unread (never overwritten blindly on load)
+    for (auto& t : g_tabs) if (t) t->lockManager();
     g_tabGroups.groups.clear();
     LoadArchive();
     LoadCustomFiltersFile();
@@ -2703,12 +2703,12 @@ static void HydrateInternalTab(Tab* t, const std::wstring& toastMsg) {
     if (settings && page == L"passwords") {
         if (auto* profile = g_profiles.active()) d.obj["profileName"] = search::Json::makeWStr(profile->name);
         d.obj["helloAvailable"] = search::Json::makeBool(search::PasswordVault::isHelloAvailable());
-        d.obj["managerUnlocked"] = search::Json::makeBool(t->managerUnlocked && g_logins != nullptr);
-        if (t->managerUnlocked && g_logins) {
+        d.obj["managerUnlocked"] = search::Json::makeBool(t->manager != nullptr);
+        if (t->manager) {
             // Masked list only: origins + usernames. Passwords never ride along
             // except a single explicit reveal (below), consumed exactly once.
             search::Json arr = search::Json::makeArr();
-            for (const auto& e : g_logins->entries()) {
+            for (const auto& e : t->manager->entries()) {
                 search::Json row = search::Json::makeObj();
                 row.obj["origin"] = search::Json::makeWStr(e.origin);
                 row.obj["user"] = search::Json::makeWStr(e.user);
@@ -2716,7 +2716,7 @@ static void HydrateInternalTab(Tab* t, const std::wstring& toastMsg) {
             }
             d.obj["managerEntries"] = std::move(arr);
             if (t->managerRevealIndex >= 0 && !t->managerRevealText.empty() &&
-                (size_t)t->managerRevealIndex < g_logins->entries().size()) {
+                (size_t)t->managerRevealIndex < t->manager->entries().size()) {
                 search::Json rev = search::Json::makeObj();
                 rev.obj["index"] = search::Json::makeNum((double)t->managerRevealIndex);
                 rev.obj["password"] = search::Json::makeWStr(t->managerRevealText);
@@ -2849,6 +2849,7 @@ static void HandleInternalMessage(Tab* t, ICoreWebView2WebMessageReceivedEventAr
             if (!tools.contains(route)) return;
             t->url = L"search://" + route;
         }
+        if (route != L"settings" || page != L"passwords") t->lockManager();
         t->internalRoute = route;
         t->internalPage = route == L"settings" ? page : L"";
         t->title = InternalTitleFor(route);
@@ -3159,20 +3160,17 @@ static void HandleInternalMessage(Tab* t, ICoreWebView2WebMessageReceivedEventAr
         if (type == "signInOptions") ShellExecuteW(g_hwnd, L"open", L"ms-settings:signinoptions", nullptr, nullptr, SW_SHOWNORMAL);
         else PostMessageW(g_hwnd, WM_APP_CLEAR_PASSWORDS, t->id, 0);
     } else if (type == "managerLock" || type == "managerReveal" || type == "managerSave" || type == "managerDelete") {
-        if (g_bench || t != ActiveTab() || t->internalRoute != L"settings" || t->internalPage != L"passwords" || !g_logins) return;
+        if (g_bench || t != ActiveTab() || t->internalRoute != L"settings" || t->internalPage != L"passwords" || t->isPrivate) return;
         if (type == "managerLock") {
-            t->managerUnlocked = false;
-            t->managerRevealIndex = -1;
-            search::vault_detail::SecureZeroWStr(t->managerRevealText);
-            t->managerRevealText.clear();
+            t->lockManager();
             HydrateInternalTab(t, L"Password Manager locked");
             return;
         }
-        if (!t->managerUnlocked) { HydrateInternalTab(t, L"Unlock Password Manager first."); return; }
+        if (!t->manager) { HydrateInternalTab(t, L"Unlock Password Manager first."); return; }
         if (type == "managerReveal") {
             const int idx = msg.getInt("index", -1);
             std::wstring pw;
-            if (idx >= 0 && g_logins->reveal((size_t)idx, pw)) {
+            if (idx >= 0 && t->manager->reveal((size_t)idx, pw)) {
                 search::vault_detail::SecureZeroWStr(t->managerRevealText);
                 t->managerRevealIndex = idx;
                 t->managerRevealText = pw;
@@ -3186,31 +3184,47 @@ static void HandleInternalMessage(Tab* t, ICoreWebView2WebMessageReceivedEventAr
             auto pass = msg.getWStr("password");
             struct WipePass { std::wstring& s; ~WipePass() { search::vault_detail::SecureZeroWStr(s); } } wipe{pass};
             bool ok = false;
+            auto updated = *t->manager;
             if (pass.empty() && idx >= 0) { // edit without touching password: keep the sealed one (native-only reveal)
                 std::wstring kept;
-                if (g_logins->reveal((size_t)idx, kept)) {
-                    ok = g_logins->put(idx, site, user, kept);
+                if (t->manager->reveal((size_t)idx, kept)) {
+                    ok = updated.put(idx, site, user, kept);
                     search::vault_detail::SecureZeroWStr(kept);
                 }
             } else {
-                ok = g_logins->put(idx, site, user, pass);
+                ok = updated.put(idx, site, user, pass);
             }
-            ok = ok && SaveLogins();
+            ok = ok && CommitLogins(t,updated);
             HydrateInternalTab(t, ok ? L"Login saved in Password Manager"
                                      : L"Could not save: check the website address, or this login already exists.");
         } else { // managerDelete
             const int idx = msg.getInt("index", -1);
-            const bool ok = idx >= 0 && g_logins->remove((size_t)idx) && SaveLogins();
+            auto updated = *t->manager;
+            const bool ok = idx >= 0 && updated.remove((size_t)idx) && CommitLogins(t,updated);
             HydrateInternalTab(t, ok ? L"Login deleted" : L"Could not delete that login.");
         }
     } else if (type == "openManager" || type == "importLogins" || type == "exportLogins" || type == "eraseLogins") {
-        if (g_bench || t != ActiveTab() || t->internalRoute != L"settings" || t->internalPage != L"passwords" || !g_logins) return;
-        if (type != "openManager" && !t->managerUnlocked) { HydrateInternalTab(t, L"Unlock Password Manager first."); return; }
+        if (g_bench || t != ActiveTab() || t->internalRoute != L"settings" || t->internalPage != L"passwords" || t->isPrivate) return;
+        if (type != "openManager" && !t->manager) { HydrateInternalTab(t, L"Unlock Password Manager first."); return; }
+        auto stillAllowed = [id=t->id, profile=g_profiles.activeProfileId, unlocking=type=="openManager"] {
+            auto* current=ActiveTab();
+            return current && current->id==id && !current->isPrivate && TrustedInternalTab(current) &&
+                   current->internalRoute==L"settings" && current->internalPage==L"passwords" &&
+                   profile==g_profiles.activeProfileId && (unlocking || current->manager);
+        };
         std::wstring failToast;
-        if (!VerifyHelloGate(failToast)) { HydrateInternalTab(t, failToast); return; }
+        const bool verified=VerifyHelloGate(failToast);
+        if (!stillAllowed()) return;
+        if (!verified) { HydrateInternalTab(t, failToast); return; }
         if (type == "openManager") {
-            t->managerUnlocked = true;
-            HydrateInternalTab(t, g_logins->entries().size() == 1
+            auto store=std::make_unique<search::logins::Store>(g_profiles.activeProfileId);
+            if (!store->read(g_profilePaths.loginsFile())) {
+                t->lockManager();
+                HydrateInternalTab(t,L"Cannot read saved logins. The existing file was left unchanged.");
+                return;
+            }
+            t->manager=std::move(store);
+            HydrateInternalTab(t, t->manager->entries().size() == 1
                                       ? L"Password Manager unlocked — 1 login saved"
                                       : L"Password Manager unlocked");
         } else if (type == "importLogins") {
@@ -3219,45 +3233,51 @@ static void HandleInternalMessage(Tab* t, ICoreWebView2WebMessageReceivedEventAr
             ofn.hwndOwner = g_hwnd;
             ofn.lpstrFilter = L"CSV Password Files (*.csv)\0*.csv\0All Files (*.*)\0*.*\0";
             ofn.lpstrFile = path; ofn.nMaxFile = MAX_PATH;
-            ofn.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
-            if (GetOpenFileNameW(&ofn)) {
+            ofn.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_DONTADDTORECENT;
+            if (GetOpenFileNameW(&ofn) && stillAllowed()) {
                 std::string csv;
                 search::CsvImportResult res;
                 const bool readOk = search::ReadFileAll(path, csv, 3ULL * 1024 * 1024);
-                const bool ok = readOk && g_logins->importCsv(csv, res) && SaveLogins();
+                auto updated = *t->manager;
+                const bool ok = readOk && updated.importCsv(csv, res) && CommitLogins(t,updated);
                 search::vault_detail::SecureZeroStr(csv);
                 HydrateInternalTab(t, ok ? (L"Imported " + std::to_wstring(res.kept) + L" login(s), skipped " +
                                            std::to_wstring(res.skipped) + L". Existing logins were kept.")
-                                         : L"Import failed — not a valid passwords CSV. Nothing was changed.");
+                                         : L"Could not read or save that CSV. Nothing was changed.");
             }
         } else if (type == "exportLogins") {
+            if (MessageBoxW(g_hwnd,L"Anyone with this CSV can read your passwords. Do not open it in a spreadsheet. Delete the file after use. Continue?",
+                            L"Export unencrypted passwords",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)!=IDYES || !stillAllowed()) return;
             wchar_t path[MAX_PATH] = L"sappion-passwords.csv";
             OPENFILENAMEW ofn{sizeof(ofn)};
             ofn.hwndOwner = g_hwnd;
             ofn.lpstrFilter = L"CSV Password Files (*.csv)\0*.csv\0";
             ofn.lpstrFile = path; ofn.nMaxFile = MAX_PATH;
             ofn.lpstrDefExt = L"csv";
-            ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
-            if (GetSaveFileNameW(&ofn)) {
-                HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            ofn.Flags = OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_DONTADDTORECENT;
+            if (GetSaveFileNameW(&ofn) && stillAllowed()) {
+                HANDLE file = CreateFileW(path, GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, nullptr);
                 bool ok = false;
                 if (file != INVALID_HANDLE_VALUE) {
-                    ok = g_logins->exportCsv([file](std::string_view chunk) {
+                    ok = t->manager->exportCsv([file](std::string_view chunk) {
                         DWORD wrote = 0;
                         return WriteFile(file, chunk.data(), (DWORD)chunk.size(), &wrote, nullptr) && wrote == chunk.size();
-                    });
+                    }) && FlushFileBuffers(file);
+                    if (!ok) {
+                        FILE_DISPOSITION_INFO remove{TRUE};
+                        SetFileInformationByHandle(file,FileDispositionInfo,&remove,sizeof(remove));
+                    }
                     CloseHandle(file);
-                    if (!ok) DeleteFileW(path);
                 }
                 HydrateInternalTab(t, ok ? L"Passwords exported. Anyone with this file can read them — delete it as soon as you are done."
-                                         : L"Password export failed.");
+                                         : L"Export failed. Choose a new filename and check for a partial CSV.");
             }
         } else { // eraseLogins (page requires its own two-step confirmation first)
-            g_logins->clear();
+            search::logins::Store empty(g_profiles.activeProfileId);
             t->managerRevealIndex = -1;
             search::vault_detail::SecureZeroWStr(t->managerRevealText);
             t->managerRevealText.clear();
-            HydrateInternalTab(t, SaveLogins() ? L"All Password Manager logins deleted" : L"Could not clear the password store.");
+            HydrateInternalTab(t, CommitLogins(t,empty) ? L"All Password Manager logins deleted" : L"Could not clear the password store.");
         }
     } else if (type == "clearBrowsingData") {
         bool doHist = msg.getBool("history", false);
@@ -3634,10 +3654,7 @@ static void AttachHandlers(Tab* t) {
                 if (tab->isInternal) {
                     if (!IsInternalDocument(s)) {
                         tab->isInternal = false;
-                        tab->managerUnlocked = false; // navigating away re-locks the manager
-                        tab->managerRevealIndex = -1;
-                        search::vault_detail::SecureZeroWStr(tab->managerRevealText);
-                        tab->managerRevealText.clear();
+                        tab->lockManager();
                         ClearInternalHostMapping(tab);
                         tab->url = s;
                         ApplyWebViewSettings(tab);
@@ -4458,6 +4475,10 @@ static void SelectTab(int idx) {
     if (idx != g_active && g_fullscreen) SetFullscreen(false);
     if (g_pendingPerm && g_pendingPerm->tabId != g_tabs[idx]->id) CancelPermissionPrompt();
     if (auto* old = ActiveTab(); old && old->id != g_tabs[idx]->id) {
+        if (old->manager) {
+            old->lockManager();
+            HydrateInternalTab(old);
+        }
         g_prevActiveTabId = old->id;
     }
     g_active = idx;
@@ -5974,12 +5995,18 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_APP_CLEAR_PASSWORDS: {
         auto allowed = [id = (int)wp]() {
             auto* tab = ActiveTab();
-            return !g_bench && tab && tab->id == id && TrustedInternalTab(tab) &&
+            return !g_bench && tab && !tab->isPrivate && tab->id == id && TrustedInternalTab(tab) &&
                    tab->internalRoute == L"settings" && tab->internalPage == L"passwords";
         };
         if (!allowed() || !g_profiles.active()) return 0;
         auto profileId = g_profiles.activeProfileId;
-        auto question = L"Permanently remove all saved passwords from the SAPPION profile " +
+        std::wstring failToast;
+        if (!VerifyHelloGate(failToast)) {
+            if (allowed()) HydrateInternalTab(ActiveTab(),failToast);
+            return 0;
+        }
+        if (!allowed() || profileId != g_profiles.activeProfileId) return 0;
+        auto question = L"Permanently remove all WebView2 saved passwords from the SAPPION profile " +
             g_profiles.active()->name + L"? This cannot be undone.";
         if (MessageBoxW(hwnd, question.c_str(), L"Remove saved passwords",
                         MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES ||
