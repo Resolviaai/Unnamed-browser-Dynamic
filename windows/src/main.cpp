@@ -347,6 +347,9 @@ struct Tab {
     // Per-tab, in-memory drafts. Never serialize typed but unsubmitted text.
     std::wstring centerDraft, addressDraft;
     std::set<std::wstring> privateNotices;
+    bool managerUnlocked = false; // Password Manager unlocked in this tab after Hello (session-scoped)
+    int managerRevealIndex = -1;  // one-shot: entry whose password the next hydrate may show
+    std::wstring managerRevealText;
     std::wstring findTerm;
     std::wstring internalRoute = L"settings";
     std::wstring internalPage = L"general";
@@ -639,6 +642,12 @@ static void LoadActiveProfileStores() {
     g_curtain.load(g_profilePaths.readCurtainFile());
     g_permissions.clearAll();
     g_permissions.load(g_profilePaths.readPermissionsFile());
+    for (auto& t : g_tabs) if (t) { // profile switch re-locks every tab's Password Manager
+        t->managerUnlocked = false;
+        t->managerRevealIndex = -1;
+        search::vault_detail::SecureZeroWStr(t->managerRevealText);
+        t->managerRevealText.clear();
+    }
     g_logins = std::make_unique<search::logins::Store>(g_profiles.activeProfileId);
     g_logins->read(g_profilePaths.loginsFile()); // missing file = empty store; undecryptable file stays unread (never overwritten blindly on load)
     g_tabGroups.groups.clear();
@@ -1501,199 +1510,6 @@ static bool VerifyHelloGate(std::wstring& failToast) {
     }
 }
 
-struct PasswordManagerState {
-    HWND hwnd = nullptr, list = nullptr, site = nullptr, user = nullptr, pass = nullptr, showBox = nullptr;
-    int editing = -1;
-    bool done = false;
-
-    static std::wstring EditText(HWND e) {
-        std::wstring s;
-        const int n = GetWindowTextLengthW(e);
-        if (n > 0) { s.resize((size_t)n); GetWindowTextW(e, s.data(), n + 1); }
-        return s;
-    }
-    void WipePassEdit() {
-        auto pw = EditText(pass);
-        search::vault_detail::SecureZeroWStr(pw);
-        SetWindowTextW(pass, L"");
-    }
-    void refresh(int keepSelection = -1) {
-        SendMessageW(list, LB_RESETCONTENT, 0, 0);
-        if (g_logins) {
-            for (const auto& e : g_logins->entries()) {
-                std::wstring label = e.origin + L"  \u2014  " + (e.user.empty() ? L"(no username)" : e.user);
-                SendMessageW(list, LB_ADDSTRING, 0, (LPARAM)label.c_str());
-            }
-        }
-        if (keepSelection >= 0 && g_logins && (size_t)keepSelection < g_logins->entries().size()) {
-            SendMessageW(list, LB_SETCURSEL, keepSelection, 0);
-            loadSelected();
-        }
-    }
-    void clearFields() {
-        editing = -1;
-        SendMessageW(list, LB_SETCURSEL, (WPARAM)(INT_PTR)-1, 0);
-        WipePassEdit();
-        SetWindowTextW(site, L"");
-        SetWindowTextW(user, L"");
-        SetFocus(site);
-    }
-    void loadSelected() {
-        if (!g_logins) return;
-        const int sel = (int)SendMessageW(list, LB_GETCURSEL, 0, 0);
-        if (sel == LB_ERR || (size_t)sel >= g_logins->entries().size()) return;
-        editing = sel;
-        const auto& e = g_logins->entries()[(size_t)sel];
-        SetWindowTextW(site, e.origin.c_str());
-        SetWindowTextW(user, e.user.c_str());
-        std::wstring pw;
-        if (g_logins->reveal((size_t)sel, pw)) SetWindowTextW(pass, pw.c_str());
-        search::vault_detail::SecureZeroWStr(pw);
-    }
-    void saveCurrent() {
-        if (!g_logins) return;
-        auto siteText = EditText(site);
-        auto userText = EditText(user);
-        auto passText = EditText(pass);
-        struct Wipe { std::wstring& s; ~Wipe() { search::vault_detail::SecureZeroWStr(s); } } w1{siteText}, w2{userText}, w3{passText};
-        if (!g_logins->put(editing, siteText, userText, passText)) {
-            MessageBoxW(hwnd, L"Could not save this login. Check that the website address is valid "
-                              L"(for example https://example.com), user and site are not already saved, "
-                              L"and a password was entered.",
-                        L"SAPPION Password Manager", MB_OK | MB_ICONWARNING);
-            return;
-        }
-        if (!SaveLogins()) {
-            MessageBoxW(hwnd, L"Saved in memory but could not write the encrypted store to disk.",
-                        L"SAPPION Password Manager", MB_OK | MB_ICONERROR);
-            return;
-        }
-        WipePassEdit();
-        refresh(editing >= 0 ? editing : (int)g_logins->entries().size() - 1);
-    }
-    void deleteSelected() {
-        if (!g_logins || editing < 0) return;
-        if (MessageBoxW(hwnd, L"Delete this saved login? This cannot be undone.",
-                        L"SAPPION Password Manager", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) return;
-        const int idx = editing;
-        if (!g_logins->remove((size_t)idx) || !SaveLogins()) {
-            MessageBoxW(hwnd, L"Could not delete this login.", L"SAPPION Password Manager", MB_OK | MB_ICONERROR);
-            return;
-        }
-        WipePassEdit();
-        editing = -1;
-        refresh();
-    }
-};
-
-static LRESULT CALLBACK PasswordManagerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    auto* st = reinterpret_cast<PasswordManagerState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-    switch (msg) {
-    case WM_NCCREATE: {
-        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
-        st = reinterpret_cast<PasswordManagerState*>(cs->lpCreateParams);
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)st);
-        if (st) st->hwnd = hwnd;
-        break;
-    }
-    case WM_COMMAND: {
-        if (!st) break;
-        const int id = LOWORD(wp);
-        if (id == 1000 && HIWORD(wp) == LBN_SELCHANGE) st->loadSelected();
-        else if (id == 1000 && HIWORD(wp) == LBN_DBLCLK) { st->loadSelected(); SetFocus(st->pass); }
-        else if (id == 1001) st->clearFields();                 // Add
-        else if (id == 1002) st->saveCurrent();                 // Save login
-        else if (id == 1003) st->deleteSelected();              // Delete
-        else if (id == 1004) {                                  // Show password
-            const bool show = SendMessageW(st->showBox, BM_GETCHECK, 0, 0) == BST_CHECKED;
-            SendMessageW(st->pass, EM_SETPASSWORDCHAR, show ? 0 : L'\u2022', 0);
-        }
-        else if (id == IDCANCEL) { st->done = true; DestroyWindow(hwnd); }
-        break;
-    }
-    case WM_CLOSE:
-        if (st) { st->done = true; DestroyWindow(hwnd); }
-        return 0;
-    case WM_DESTROY:
-        if (st) st->WipePassEdit();
-        break;
-    }
-    return DefWindowProcW(hwnd, msg, wp, lp);
-}
-
-static void OpenPasswordManager() {
-    static bool s_reg = false;
-    if (!s_reg) {
-        WNDCLASSW wc{};
-        wc.lpfnWndProc = PasswordManagerWndProc;
-        wc.hInstance = GetModuleHandleW(nullptr);
-        wc.lpszClassName = L"SearchPasswordManagerDlg";
-        wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-        RegisterClassW(&wc);
-        s_reg = true;
-    }
-    PasswordManagerState st;
-    RECT pr{}; GetWindowRect(g_hwnd, &pr);
-    const int w = Px(620), h = Px(480);
-    const int x = (pr.left + pr.right - w) / 2, y = (pr.top + pr.bottom - h) / 2;
-    HINSTANCE inst = GetModuleHandleW(nullptr);
-    st.hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"SearchPasswordManagerDlg", L"SAPPION Password Manager",
-                              WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y, w, h, g_hwnd, nullptr, inst, &st);
-    if (!st.hwnd) return;
-    BOOL dark = g_theme.dark ? TRUE : FALSE;
-    DwmSetWindowAttribute(st.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
-    DWORD corner = 2;
-    DwmSetWindowAttribute(st.hwnd, 33, &corner, sizeof(corner));
-    auto addCtrl = [&](const wchar_t* cls, const wchar_t* text, DWORD style, int cx, int cy, int cw, int ht, int id) {
-        HWND c = CreateWindowExW(WS_EX_CLIENTEDGE, cls, text, style, Px((float)cx), Px((float)cy), Px((float)cw), Px((float)ht), st.hwnd,
-                                 (HMENU)(INT_PTR)id, inst, nullptr);
-        if (g_editFont && c) SendMessageW(c, WM_SETFONT, (WPARAM)g_editFont, TRUE);
-        return c;
-    };
-    st.list = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"",
-                              WS_CHILD | WS_VISIBLE | WS_VSCROLL | LBS_NOTIFY, Px(14), Px(14), w - Px(28), Px(150),
-                              st.hwnd, (HMENU)1000, inst, nullptr);
-    if (g_editFont && st.list) SendMessageW(st.list, WM_SETFONT, (WPARAM)g_editFont, TRUE);
-    auto label = [&](const wchar_t* text, int cy) {
-        HWND c = CreateWindowExW(0, L"STATIC", text, WS_CHILD | WS_VISIBLE, Px(14), Px((float)cy), Px(120), Px(22),
-                                 st.hwnd, nullptr, inst, nullptr);
-        if (g_editFont && c) SendMessageW(c, WM_SETFONT, (WPARAM)g_editFont, TRUE);
-    };
-    label(L"Website", 178);
-    label(L"Username", 214);
-    label(L"Password", 250);
-    st.site = addCtrl(L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 140, 176, 380, 26, 1010);
-    st.user = addCtrl(L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 140, 212, 380, 26, 1011);
-    st.pass = addCtrl(L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | ES_PASSWORD, 140, 248, 380, 26, 1012);
-    st.showBox = CreateWindowExW(0, L"BUTTON", L"Show password",
-                                 WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, Px(140), Px(282), Px(160), Px(24),
-                                 st.hwnd, (HMENU)1004, inst, nullptr);
-    if (g_editFont && st.showBox) SendMessageW(st.showBox, WM_SETFONT, (WPARAM)g_editFont, TRUE);
-    struct Btn { const wchar_t* text; int id; int cx; };
-    const int by = h - Px(48);
-    for (auto b : {Btn{L"Add login", 1001, 14}, Btn{L"Save login", 1002, 110}, Btn{L"Delete login", 1003, 216}, Btn{L"Close", IDCANCEL, 470}}) {
-        HWND btn = CreateWindowExW(0, L"BUTTON", b.text, WS_CHILD | WS_VISIBLE | (b.id == 1002 ? BS_DEFPUSHBUTTON : 0),
-                                   Px((float)b.cx), by, Px(88), Px(30), st.hwnd, (HMENU)(INT_PTR)b.id, inst, nullptr);
-        if (g_editFont && btn) SendMessageW(btn, WM_SETFONT, (WPARAM)g_editFont, TRUE);
-    }
-    EnableWindow(g_hwnd, FALSE);
-    ShowWindow(st.hwnd, SW_SHOW);
-    st.refresh();
-    MSG msg{};
-    while (!st.done && GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
-            SendMessageW(st.hwnd, WM_COMMAND, IDCANCEL, 0);
-            continue;
-        }
-        if (!IsDialogMessageW(st.hwnd, &msg)) {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-    }
-    EnableWindow(g_hwnd, TRUE);
-    SetForegroundWindow(g_hwnd);
-}
-
 // ------------------------------------------------------------------ Animation pacer helpers
 static void KickAnimation() {
     if (!g_hwnd || g_closing || g_bench) return;
@@ -2064,6 +1880,10 @@ static void SyncChromeAndLayout() {
                 }
             }
             t->visible = visible;
+        } else if (visible && t->pageContainer && !IsWindowVisible(t->pageContainer)) {
+            // Containers are hidden for the duration of a sidebar/split drag;
+            // the release sync lands here and puts the page back exactly once.
+            ShowWindow(t->pageContainer, SW_SHOWNOACTIVATE);
         }
     }
     UpdateLifecycleSweepTimer();
@@ -2850,6 +2670,29 @@ static void HydrateInternalTab(Tab* t, const std::wstring& toastMsg) {
     if (settings && page == L"passwords") {
         if (auto* profile = g_profiles.active()) d.obj["profileName"] = search::Json::makeWStr(profile->name);
         d.obj["helloAvailable"] = search::Json::makeBool(search::PasswordVault::isHelloAvailable());
+        d.obj["managerUnlocked"] = search::Json::makeBool(t->managerUnlocked && g_logins != nullptr);
+        if (t->managerUnlocked && g_logins) {
+            // Masked list only: origins + usernames. Passwords never ride along
+            // except a single explicit reveal (below), consumed exactly once.
+            search::Json arr = search::Json::makeArr();
+            for (const auto& e : g_logins->entries()) {
+                search::Json row = search::Json::makeObj();
+                row.obj["origin"] = search::Json::makeWStr(e.origin);
+                row.obj["user"] = search::Json::makeWStr(e.user);
+                arr.arr.push_back(std::move(row));
+            }
+            d.obj["managerEntries"] = std::move(arr);
+            if (t->managerRevealIndex >= 0 && !t->managerRevealText.empty() &&
+                (size_t)t->managerRevealIndex < g_logins->entries().size()) {
+                search::Json rev = search::Json::makeObj();
+                rev.obj["index"] = search::Json::makeNum((double)t->managerRevealIndex);
+                rev.obj["password"] = search::Json::makeWStr(t->managerRevealText);
+                d.obj["managerReveal"] = std::move(rev);
+            }
+        }
+        t->managerRevealIndex = -1;
+        search::vault_detail::SecureZeroWStr(t->managerRevealText);
+        t->managerRevealText.clear();
     }
     d.obj["shieldRules"] = search::Json::makeNum((double)g_shield.ruleCount());
     d.obj["version"] = search::Json::makeWStr(kAppVersion);
@@ -3127,6 +2970,20 @@ static void HandleInternalMessage(Tab* t, ICoreWebView2WebMessageReceivedEventAr
         g_history.removeUrl(msg.getWStr("url"));
         SaveHistoryAsync(false);
         HydrateInternalTab(t);
+    } else if (type == "deleteHistoryBulk") {
+        std::vector<std::wstring> urls;
+        if (auto* a = msg.get("urls"); a && a->type == search::Json::Arr) {
+            for (const auto& x : a->arr) {
+                if (x.type == search::Json::Str) urls.push_back(search::Utf8ToWide(x.str));
+                if (urls.size() >= 10000) break;
+            }
+        }
+        const size_t before = g_history.entries.size();
+        g_history.removeUrls(urls);
+        SaveHistoryAsync(false);
+        const size_t removed = before - g_history.entries.size();
+        HydrateInternalTab(t, removed == 1 ? L"1 entry removed from history"
+                                           : L"Removed " + std::to_wstring(removed) + L" entries from history");
     } else if (type == "addSpace") {
         g_spaces.spaces.push_back({search::NewUuid(), msg.getWStr("name"), std::clamp(msg.getInt("colour", 1), 0, 5), false});
         SaveSpaces(); RefreshTheme(); SyncChromeAndLayout();
@@ -3263,14 +3120,61 @@ static void HandleInternalMessage(Tab* t, ICoreWebView2WebMessageReceivedEventAr
         if (g_bench || t != ActiveTab() || t->internalRoute != L"settings" || t->internalPage != L"passwords") return;
         if (type == "signInOptions") ShellExecuteW(g_hwnd, L"open", L"ms-settings:signinoptions", nullptr, nullptr, SW_SHOWNORMAL);
         else PostMessageW(g_hwnd, WM_APP_CLEAR_PASSWORDS, t->id, 0);
+    } else if (type == "managerLock" || type == "managerReveal" || type == "managerSave" || type == "managerDelete") {
+        if (g_bench || t != ActiveTab() || t->internalRoute != L"settings" || t->internalPage != L"passwords" || !g_logins) return;
+        if (type == "managerLock") {
+            t->managerUnlocked = false;
+            t->managerRevealIndex = -1;
+            search::vault_detail::SecureZeroWStr(t->managerRevealText);
+            t->managerRevealText.clear();
+            HydrateInternalTab(t, L"Password Manager locked");
+            return;
+        }
+        if (!t->managerUnlocked) { HydrateInternalTab(t, L"Unlock Password Manager first."); return; }
+        if (type == "managerReveal") {
+            const int idx = msg.getInt("index", -1);
+            std::wstring pw;
+            if (idx >= 0 && g_logins->reveal((size_t)idx, pw)) {
+                search::vault_detail::SecureZeroWStr(t->managerRevealText);
+                t->managerRevealIndex = idx;
+                t->managerRevealText = pw;
+                search::vault_detail::SecureZeroWStr(pw);
+            }
+            HydrateInternalTab(t);
+        } else if (type == "managerSave") {
+            const int idx = msg.getInt("index", -1);
+            auto site = msg.getWStr("site");
+            auto user = msg.getWStr("user");
+            auto pass = msg.getWStr("password");
+            struct WipePass { std::wstring& s; ~WipePass() { search::vault_detail::SecureZeroWStr(s); } } wipe{pass};
+            bool ok = false;
+            if (pass.empty() && idx >= 0) { // edit without touching password: keep the sealed one (native-only reveal)
+                std::wstring kept;
+                if (g_logins->reveal((size_t)idx, kept)) {
+                    ok = g_logins->put(idx, site, user, kept);
+                    search::vault_detail::SecureZeroWStr(kept);
+                }
+            } else {
+                ok = g_logins->put(idx, site, user, pass);
+            }
+            ok = ok && SaveLogins();
+            HydrateInternalTab(t, ok ? L"Login saved in Password Manager"
+                                     : L"Could not save: check the website address, or this login already exists.");
+        } else { // managerDelete
+            const int idx = msg.getInt("index", -1);
+            const bool ok = idx >= 0 && g_logins->remove((size_t)idx) && SaveLogins();
+            HydrateInternalTab(t, ok ? L"Login deleted" : L"Could not delete that login.");
+        }
     } else if (type == "openManager" || type == "importLogins" || type == "exportLogins" || type == "eraseLogins") {
         if (g_bench || t != ActiveTab() || t->internalRoute != L"settings" || t->internalPage != L"passwords" || !g_logins) return;
+        if (type != "openManager" && !t->managerUnlocked) { HydrateInternalTab(t, L"Unlock Password Manager first."); return; }
         std::wstring failToast;
         if (!VerifyHelloGate(failToast)) { HydrateInternalTab(t, failToast); return; }
         if (type == "openManager") {
-            OpenPasswordManager();
-            HydrateInternalTab(t, g_logins->entries().size() == 1 ? L"1 login in Password Manager"
-                                                                  : L"Password Manager closed");
+            t->managerUnlocked = true;
+            HydrateInternalTab(t, g_logins->entries().size() == 1
+                                      ? L"Password Manager unlocked — 1 login saved"
+                                      : L"Password Manager unlocked");
         } else if (type == "importLogins") {
             wchar_t path[MAX_PATH]{};
             OPENFILENAMEW ofn{sizeof(ofn)};
@@ -3310,16 +3214,12 @@ static void HandleInternalMessage(Tab* t, ICoreWebView2WebMessageReceivedEventAr
                 HydrateInternalTab(t, ok ? L"Passwords exported. Anyone with this file can read them — delete it as soon as you are done."
                                          : L"Password export failed.");
             }
-        } else { // eraseLogins
-            if (MessageBoxW(g_hwnd,
-                            L"Permanently delete all logins in SAPPION Password Manager for this profile?\n\n"
-                            L"WebView2's own saved passwords and Windows passkeys are not affected.",
-                            L"Delete all Password Manager data", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES) {
-                g_logins->clear();
-                HydrateInternalTab(t, SaveLogins() ? L"All Password Manager logins deleted" : L"Could not clear the password store.");
-            } else {
-                HydrateInternalTab(t);
-            }
+        } else { // eraseLogins (page requires its own two-step confirmation first)
+            g_logins->clear();
+            t->managerRevealIndex = -1;
+            search::vault_detail::SecureZeroWStr(t->managerRevealText);
+            t->managerRevealText.clear();
+            HydrateInternalTab(t, SaveLogins() ? L"All Password Manager logins deleted" : L"Could not clear the password store.");
         }
     } else if (type == "clearBrowsingData") {
         bool doHist = msg.getBool("history", false);
@@ -3641,6 +3541,10 @@ static void AttachHandlers(Tab* t) {
                 if (tab->isInternal) {
                     if (!IsInternalDocument(s)) {
                         tab->isInternal = false;
+                        tab->managerUnlocked = false; // navigating away re-locks the manager
+                        tab->managerRevealIndex = -1;
+                        search::vault_detail::SecureZeroWStr(tab->managerRevealText);
+                        tab->managerRevealText.clear();
                         ClearInternalHostMapping(tab);
                         tab->url = s;
                         ApplyWebViewSettings(tab);
@@ -5320,6 +5224,19 @@ static bool IsCaptionDragPoint(float dipX, float dipY) {
     return g_renderer.hitTest(dipX, dipY).kind == search_chrome::HitKind::None;
 }
 
+// During a sidebar/split divider drag, native child windows (WebView2 page
+// containers, EDIT fields) are hidden and only the D2D chrome repaints at the
+// new width. Repositioning + Chromium relayout then happens exactly once on
+// release (the sync's reshow branch), instead of flooding SetWindowPos /
+// SetWindowRgn / put_Bounds on every WM_MOUSEMOVE and tearing against the
+// D2D presents — the fast-drag glitch.
+static void HideChildrenForDrag() {
+    for (auto& t : g_tabs) if (t && t->pageContainer) ShowWindow(t->pageContainer, SW_HIDE);
+    if (g_addrEdit) ShowWindow(g_addrEdit, SW_HIDE);
+    if (g_findEdit) ShowWindow(g_findEdit, SW_HIDE);
+    overlay::HideHint();
+}
+
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_CREATE: {
@@ -5374,11 +5291,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (g_addrEditing && overlay::g_sug.visible) PositionSuggestOverlay();
         return 0;
     case WM_NCCALCSIZE:
-        // WM_GETMINMAXINFO already limits the outer frame to rcWork. DefWindowProc
-        // would inset the client a second time for WS_THICKFRAME, exposing the
-        // desktop on all four edges. Keep native resize borders when restored.
-        if (g_fullscreen || IsZoomed(hwnd)) return 0;
-        break;
+        // Frameless: the client always fills the whole window rect. DefWindowProc
+        // would inset it by the thickframe/caption metrics when restored,
+        // leaving an unpainted non-client band whose square corners step
+        // against DWM's rounded outer corners (the restored-window corner
+        // glitch). Resize borders and caption dragging are handled in
+        // WM_NCHITTEST, so nothing native is lost.
+        return 0;
     case WM_GETMINMAXINFO: {
         auto* m = (MINMAXINFO*)lp;
         m->ptMinTrackSize.x = Px(520);
@@ -5471,18 +5390,20 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         float x = ToDip(GET_X_LPARAM(lp)), y = ToDip(GET_Y_LPARAM(lp));
         if (g_draggingSide) {
+            // Chrome-only repaint while dragging (children hidden at drag start);
+            // the expensive sync + Chromium relayout happens once on release.
             RECT rc{}; GetClientRect(hwnd, &rc);
             float dipW = ToDip(rc.right);
             int newW = (g_prefs.sidebarPosition == L"right") ? (int)(dipW - x) : (int)x;
             g_prefs.columnWidth = std::clamp(newW, (int)search_ui::kSideWidthMin, (int)search_ui::kSideWidthMax);
-            SyncChromeAndLayout();
+            InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
         if (g_draggingSplit) {
             const auto& sr = g_renderer.lastLayout().stageRect;
             float avail = sr.right - sr.left;
             if (avail > 100) g_chrome.splitRatio = std::clamp((x - sr.left) / avail, 0.2f, 0.8f);
-            SyncChromeAndLayout();
+            InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
         if (g_draggingThumb) {
@@ -5524,6 +5445,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CAPTURECHANGED:
     case WM_CANCELMODE:
         // BUG-18 fix: never leave drag state stuck after Alt+Tab or popup focus steal
+        if (g_draggingSide || g_draggingSplit) SyncChromeAndLayout(); // unhide children hidden for the drag
         g_draggingSide = false;
         g_draggingSplit = false;
         g_draggingThumb = false;
@@ -5572,8 +5494,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         StopVoice();
-        if (hit.kind == HK::SideResizeEdge) { g_draggingSide = true; SetCapture(hwnd); return 0; }
-        if (hit.kind == HK::SplitDivider) { g_draggingSplit = true; SetCapture(hwnd); return 0; }
+        if (hit.kind == HK::SideResizeEdge) { g_draggingSide = true; SetCapture(hwnd); HideChildrenForDrag(); return 0; }
+        if (hit.kind == HK::SplitDivider) { g_draggingSplit = true; SetCapture(hwnd); HideChildrenForDrag(); return 0; }
         if (hit.kind == HK::TabScrollThumb) { g_draggingThumb = true; g_dragThumbOffset = y - hit.rc.top; SetCapture(hwnd); return 0; }
         if (hit.kind == HK::Back) HandleCommand(CMD_BACK);
         else if (hit.kind == HK::Fwd) HandleCommand(CMD_FWD);
@@ -5711,8 +5633,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_LBUTTONUP:
         g_chrome.pressed = false;
-        if (g_draggingSide) { g_draggingSide = false; ReleaseCapture(); SavePrefs(); }
-        if (g_draggingSplit) { g_draggingSplit = false; ReleaseCapture(); }
+        if (g_draggingSide) { g_draggingSide = false; ReleaseCapture(); SyncChromeAndLayout(); SavePrefs(); }
+        if (g_draggingSplit) { g_draggingSplit = false; ReleaseCapture(); SyncChromeAndLayout(); }
         if (g_draggingThumb) { g_draggingThumb = false; ReleaseCapture(); }
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
@@ -5721,6 +5643,22 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         float x = ToDip(GET_X_LPARAM(lp)), y = ToDip(GET_Y_LPARAM(lp));
         auto hit = g_renderer.hitTest(x, y);
         POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ClientToScreen(hwnd, &pt);
+        const auto bmRect = g_renderer.lastLayout().bmBarRect;
+        if (g_prefs.bookmarksBar && !g_fullscreen && x >= bmRect.left && x < bmRect.right && y >= bmRect.top && y < bmRect.bottom) {
+            HMENU menu = CreatePopupMenu();
+            AppendMenuW(menu, MF_STRING, 1, L"Hide bookmarks bar");
+            AppendMenuW(menu, MF_STRING, 2, L"Open Bookmarks");
+            const UINT cmd = TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD, pt.x, pt.y, 0, hwnd, nullptr);
+            DestroyMenu(menu);
+            if (cmd == 1) {
+                g_prefs.bookmarksBar = false;
+                SavePrefs();
+                SyncChromeAndLayout();
+            } else if (cmd == 2) {
+                OpenInternalPage(L"bookmarks");
+            }
+            return 0;
+        }
         if (hit.kind == search_chrome::HitKind::Tab || hit.kind == search_chrome::HitKind::PinTab) {
             if (hit.index >= 0 && hit.index < (int)g_chrome.tabs.size()) {
                 ShowTabContextMenu(g_chrome.tabs[hit.index].id, pt); // Safe ID, zero UAF!

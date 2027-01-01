@@ -684,6 +684,8 @@ public:
                 m.bmBarRect = D2D1::RectF(m.stageRect.left, 0.0f,
                                           m.stageRect.right - search_ui::kCaptionReserveWidth,
                                           search_ui::kCaptionStripHeight);
+                // The page card extends up to meet the bar row (no dead gap strip).
+                m.stageRect.top -= gap;
             } else {
                 float bh = 28.0f;
                 m.bmBarRect = D2D1::RectF(m.stageRect.left, m.stageRect.top, m.stageRect.right, m.stageRect.top + bh);
@@ -2088,7 +2090,7 @@ private:
         const auto br = layout_.bmBarRect;
         if (br.right <= br.left || br.bottom <= br.top) return;
         const float cy = (br.top + br.bottom) * 0.5f;
-        const float ih = (std::min)(22.0f, (std::max)(14.0f, br.bottom - br.top - 8.0f));
+        const float ih = (std::min)(24.0f, (std::max)(14.0f, br.bottom - br.top - 8.0f));
         float x = br.left + 8.0f;
         const float maxX = br.right - 30.0f;
         for (size_t i = 0; i < st.barBookmarks.size(); ++i) {

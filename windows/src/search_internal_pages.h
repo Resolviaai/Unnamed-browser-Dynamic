@@ -149,6 +149,10 @@ select:focus,input:focus,textarea:focus{border-color:var(--focus)}
 .rule-entry{display:grid;grid-template-columns:minmax(0,1fr) 134px 134px;gap:8px}
 .rule-entry input{min-width:0}
 .notification-rule select{width:100%}
+.pm-avatar{width:26px;height:26px;flex:none;border-radius:50%;background:var(--wash);color:var(--ink);display:grid;place-items:center;font-size:11px;font-weight:600}
+.hist-check{width:16px;height:16px;flex:none;accent-color:var(--accent);cursor:pointer}
+.pm-form .row-ctrl{flex:1 1 auto}
+.pm-form input[type=text],.pm-form input[type=password]{flex:1;min-width:120px}
 @container (max-width:620px){
  .theme-swatches{grid-template-columns:repeat(4,minmax(0,1fr))}
 )SHTML")
@@ -258,6 +262,12 @@ const STATE = {
   shieldRules: 0,
   version: '2.0.0-win',
   confirmKey: '',
+  managerUnlocked: false,
+  managerEntries: [],
+  pmEditIndex: -1,
+  pmShow: false,
+  pmReveal: null,
+  histSel: [],
   clearFlags: {history:true, cookies:true, cache:true, storage:false, downloads:false, range:'all'}
 };
 
@@ -805,23 +815,68 @@ function renderSettingsPage(id) {
   return '';
 }
 
+function pmAvatar(origin) {
+  const host = String(origin || '').replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/^www\./i, '');
+  const m = host.match(/[a-z0-9]/i);
+  return m ? m[0].toUpperCase() : '?';
+}
 function renderPasswordsSection() {
-  return `<div class="page-title">Passwords</div>
-    <div class="page-sub">Manage sign-ins for <bdi>${esc(STATE.profileName || 'this profile')}</bdi>. Private tabs never save passwords.</div>
-    <div class="card">
-      <div class="profile-card">${ICONS.lock}<div class="row-info"><div class="row-title">SAPPION Password Manager</div><div class="row-desc">Verify with Windows Hello to view, add or edit your saved logins.</div></div>
-        <button class="btn btn-primary" data-action="send" data-rpc="openManager">Unlock manager</button></div>
-)SHTML")
-    + std::string(R"SHTML(      ${actionRow('Import passwords','Add logins from a browser CSV file. Existing logins are kept.', 'Import CSV…','send','data-rpc="importLogins"')}
-      ${actionRow('Export passwords','The exported CSV is readable by anyone with the file. Delete it after use.', 'Export CSV…','send','data-rpc="exportLogins"')}
-      ${actionRow('Delete all manager logins','Permanently remove all logins in this profile’s SAPPION manager. Windows passkeys are unaffected.', 'Delete all…','send','data-rpc="eraseLogins"','btn-danger')}
-    </div>
-    <div class="group-label">Website sign-ins</div>
+  const webSignins = `<div class="group-label">Website sign-ins</div>
     <div class="card">
       ${swRow('Offer to save passwords in WebView2','WebView2 stores automatic saves separately. They cannot be listed or edited in SAPPION Password Manager.', 'passwords.save', false)}
       ${actionRow('Clear WebView2 passwords','Turning off offers leaves existing automatic sign-ins in place. Verify with Windows to remove them.', 'Clear passwords…','send','data-rpc="clearPasswords"','btn-danger')}
       ${actionRow('Windows Hello and passkeys',STATE.helloAvailable?'Windows chooses your verification method, such as a PIN or fingerprint.':'Set up Windows Hello to unlock the manager.', 'Open Windows settings', 'send', 'data-rpc="signInOptions"')}
     </div>`;
+  if (!STATE.managerUnlocked) {
+    return `<div class="page-title">Passwords</div>
+    <div class="page-sub">Manage sign-ins for <bdi>${esc(STATE.profileName || 'this profile')}</bdi>. Private tabs never save passwords.</div>
+    <div class="card">
+      <div class="profile-card">${ICONS.lock}<div class="row-info"><div class="row-title">SAPPION Password Manager</div><div class="row-desc">Verify with Windows Hello to view, add or edit your saved logins. Passwords stay encrypted on this device and are never sent to websites.</div></div>
+        <button class="btn btn-primary" data-action="send" data-rpc="openManager">Unlock manager</button></div>
+    </div>
+    ${webSignins}`;
+  }
+  const entries = STATE.managerEntries || [];
+  const editing = STATE.pmEditIndex ?? -1;
+  const sel = editing >= 0 ? entries[editing] : null;
+  const revealPw = (STATE.pmReveal && STATE.pmReveal.index === editing) ? STATE.pmReveal.password : '';
+  const q = (STATE.pmQuery || '').toLowerCase();
+  const visible = entries.map((e, i) => [e, i]).filter(([e]) => !q || (e.origin + ' ' + e.user).toLowerCase().includes(q));
+  return `<div class="page-title">Passwords</div>
+    <div class="page-sub">SAPPION Password Manager for <bdi>${esc(STATE.profileName || 'this profile')}</bdi> · unlocked in this tab</div>
+    <div class="card">
+      <div class="profile-card">${ICONS.lock}<div class="row-info"><div class="row-title">SAPPION Password Manager</div><div class="row-desc">Saved logins are encrypted with Windows DPAPI and bound to this profile. Lock the manager when you are done.</div></div>
+        <button class="btn" data-action="send" data-rpc="managerLock">Lock manager</button></div>
+    </div>
+    <div class="group-label">Saved logins (${entries.length})</div>)SHTML")
+    + std::string(R"SHTML(
+    <div class="list-toolbar"><input type="text" placeholder="Search saved logins…" value="${esc(STATE.pmQuery || '')}" data-input="pmSearch"></div>
+    <div class="card">${visible.length === 0 ? `<div class="empty">${entries.length ? 'No logins match your search.' : 'No logins saved yet. Add one below or import a CSV file.'}</div>` :
+      visible.map(([e, i]) => `<div class="item-row">
+        <div class="pm-avatar">${esc(pmAvatar(e.origin))}</div>
+        <div class="item-meta"><div class="item-title">${esc(e.origin)}</div><div class="item-sub">${esc(e.user || '(no username)')}</div></div>
+        <div class="item-actions">
+          <button class="btn btn-sm" data-action="pmReveal" data-index="${i}">${editing === i && STATE.pmShow ? 'Hide' : 'Show'}</button>
+          <button class="btn btn-sm" data-action="pmEdit" data-index="${i}">Edit</button>
+          <button class="btn btn-sm btn-danger" data-action="pmDelete" data-index="${i}">${STATE.confirmKey === 'pmDel:' + i ? 'Confirm delete' : 'Delete'}</button>
+        </div></div>`).join('')}
+    </div>
+    <div class="group-label">${sel ? 'Edit login' : 'Add a login'}</div>
+    <div class="card"><form id="pmForm" class="pm-form">
+      <div class="row"><div class="row-info"><div class="row-title">Website</div></div><div class="row-ctrl"><input id="pmSite" type="text" placeholder="https://example.com" maxlength="2048" required value="${esc(sel ? sel.origin : '')}"></div></div>
+      <div class="row"><div class="row-info"><div class="row-title">Username</div></div><div class="row-ctrl"><input id="pmUser" type="text" placeholder="you@example.com" maxlength="512" value="${esc(sel ? sel.user : '')}"></div></div>
+      <div class="row"><div class="row-info"><div class="row-title">Password</div>${sel ? `<div class="row-desc">Leave blank to keep the saved password.</div>` : ''}</div><div class="row-ctrl"><input id="pmPass" type="${STATE.pmShow ? 'text' : 'password'}" maxlength="2048" autocomplete="off" value="${esc(revealPw)}"><label class="chk"><input type="checkbox" data-change="pmShow" ${STATE.pmShow ? 'checked' : ''}>Show</label></div></div>
+      <div class="row"><div class="row-info"><div class="row-desc">Passwords are sealed on this device. SAPPION never fills them into pages automatically.</div></div>
+        <div class="row-ctrl"><button type="button" class="btn" data-action="pmAdd">New login</button><button type="submit" class="btn btn-primary">${sel ? 'Save changes' : 'Save login'}</button></div></div>
+    </form></div>
+    <div class="group-label">Manage data</div>
+    <div class="card">
+      ${actionRow('Import passwords','Add logins from a browser CSV file. Existing logins are kept.', 'Import CSV…','send','data-rpc="importLogins"')}
+      ${actionRow('Export passwords','The exported CSV is readable by anyone with the file. Delete it after use.', 'Export CSV…','send','data-rpc="exportLogins"')}
+      <div class="row"><div class="row-info"><div class="row-title">Delete all Password Manager data</div><div class="row-desc">Passwords in this profile will be permanently deleted. WebView2 sign-ins and Windows passkeys are unaffected.</div></div>
+        <button class="btn btn-danger" data-action="confirmEraseLogins">${STATE.confirmKey === 'eraseLogins' ? 'Confirm Delete All' : 'Delete all…'}</button></div>
+    </div>
+    ${webSignins}`;
 }
 
 function renderBookmarksListHtml() {
@@ -866,6 +921,7 @@ function renderHistoryListHtml() {
   const list = STATE.history.filter(h => !q || (h.title+' '+h.url).toLowerCase().includes(q));
   if (list.length === 0) return `<div class="empty">No history entries yet.</div>`;
   return list.map(h => `<div class="item-row">
+    <input type="checkbox" class="hist-check" data-change="histPick" data-url="${esc(h.url)}" ${STATE.histSel.includes(h.url) ? 'checked' : ''} aria-label="Select history entry">
     <div class="item-meta" data-action="openUrl" data-url="${esc(h.url)}"><div class="item-title">${esc(h.title||h.url)}</div><div class="item-sub">${esc(h.url)}</div><div class="item-sub">${esc(fmtWhen(h.last))}</div></div>
     <div class="item-actions"><span class="badge">${esc(h.count)}×</span><button class="btn btn-sm btn-danger" data-action="send" data-rpc="deleteHistory" data-url="${esc(h.url)}">Remove</button></div>
   </div>`).join('');
@@ -875,6 +931,8 @@ function renderHistory() {
   return `<div class="page-title">History</div><div class="page-sub">Private tabs are never stored here.</div>
     <div class="list-toolbar">
       <input id="histSearch" type="text" placeholder="Search history…" value="${esc(STATE.query)}" data-input="searchList">
+      <button class="btn" data-action="histSelectAll">${STATE.histSel.length && STATE.history.filter(h => !STATE.query || (h.title+' '+h.url).toLowerCase().includes(STATE.query.toLowerCase())).every(h => STATE.histSel.includes(h.url)) ? 'Clear selection' : 'Select all'}</button>
+      <button class="btn btn-danger" data-action="confirmHistBulk" ${STATE.histSel.length ? '' : 'disabled'}>${STATE.confirmKey === 'histBulk' ? 'Confirm Delete ' + STATE.histSel.length : 'Delete selected' + (STATE.histSel.length ? ' (' + STATE.histSel.length + ')' : '')}</button>
       <button class="btn" data-action="send" data-rpc="exportHistory">Export history</button>
       <button class="btn btn-danger" data-action="confirmClearHistory">${STATE.confirmKey==='clearHist'?'Confirm Clear All':'Clear All'}</button>
     </div>
@@ -1102,6 +1160,36 @@ document.addEventListener('click', ev => {
   } else if (act === 'cancelConfirm') {
     STATE.confirmKey = '';
     renderView();
+  } else if (act === 'pmEdit') {
+    STATE.pmEditIndex = Number(target.dataset.index);
+    STATE.pmShow = false; STATE.pmReveal = null;
+    renderView();
+    send('managerReveal', {index: STATE.pmEditIndex});
+  } else if (act === 'pmReveal') {
+    const i = Number(target.dataset.index);
+    if (STATE.pmEditIndex === i && STATE.pmShow) { STATE.pmShow = false; renderView(); }
+    else { STATE.pmEditIndex = i; STATE.pmShow = true; renderView(); send('managerReveal', {index: i}); }
+  } else if (act === 'pmAdd') {
+    STATE.pmEditIndex = -1; STATE.pmShow = false; STATE.pmReveal = null;
+    renderView();
+    document.getElementById('pmSite')?.focus();
+  } else if (act === 'pmDelete') {
+    const i = Number(target.dataset.index);
+    if (STATE.confirmKey === 'pmDel:' + i) { STATE.confirmKey = ''; STATE.pmEditIndex = -1; STATE.pmReveal = null; STATE.pmShow = false; send('managerDelete', {index: i}); }
+    else { STATE.confirmKey = 'pmDel:' + i; renderView(); }
+  } else if (act === 'confirmEraseLogins') {
+    if (STATE.confirmKey === 'eraseLogins') { STATE.confirmKey = ''; send('eraseLogins'); }
+    else { STATE.confirmKey = 'eraseLogins'; renderView(); }
+  } else if (act === 'histSelectAll') {
+    const q = STATE.query.toLowerCase();
+    const visibleUrls = STATE.history.filter(h => !q || (h.title+' '+h.url).toLowerCase().includes(q)).map(h => h.url);
+    const all = visibleUrls.length && visibleUrls.every(u => STATE.histSel.includes(u));
+    STATE.histSel = all ? [] : visibleUrls;
+    STATE.confirmKey = '';
+    renderView();
+  } else if (act === 'confirmHistBulk') {
+    if (STATE.confirmKey === 'histBulk') { STATE.confirmKey = ''; const urls = [...STATE.histSel]; STATE.histSel = []; send('deleteHistoryBulk', {urls}); }
+    else { STATE.confirmKey = 'histBulk'; renderView(); }
   } else if (act === 'confirmClearHistory') {
     if (STATE.confirmKey === 'clearHist') { STATE.confirmKey = ''; send('clearHistory'); }
     else { STATE.confirmKey = 'clearHist'; renderView(); }
@@ -1110,6 +1198,16 @@ document.addEventListener('click', ev => {
 });
 
 document.addEventListener('submit', ev=>{
+  if(ev.target.id==='pmForm'){
+    ev.preventDefault();
+    const site = document.getElementById('pmSite').value.trim();
+    const user = document.getElementById('pmUser').value;
+    const pass = document.getElementById('pmPass').value;
+    if (!site) { document.getElementById('pmSite').focus(); return; }
+    STATE.pmReveal = null;
+    send('managerSave', {index: STATE.pmEditIndex ?? -1, site, user, password: pass});
+    return;
+  }
   if(ev.target.id==='notificationRule'){
     ev.preventDefault();
     const [site,choice]=ev.target.elements;
@@ -1158,6 +1256,17 @@ document.addEventListener('change', ev => {
     setPref(el.dataset.key, el.value);
   } else if (el.dataset.change === 'clearRange') {
     STATE.clearFlags.range = el.value;
+  } else if (el.dataset.change === 'histPick') {
+    const url = el.dataset.url;
+    STATE.histSel = el.checked
+      ? (STATE.histSel.includes(url) ? STATE.histSel : [...STATE.histSel, url])
+      : STATE.histSel.filter(u => u !== url);
+    STATE.confirmKey = '';
+    renderView();
+  } else if (el.dataset.change === 'pmShow') {
+    STATE.pmShow = Boolean(el.checked);
+    const pass = document.getElementById('pmPass');
+    if (pass) pass.type = STATE.pmShow ? 'text' : 'password';
   } else if (el.dataset.change === 'setPerm') {
     send('setSitePermission', {host:el.dataset.host, kind:el.dataset.kind, decision:el.value});
   }
@@ -1177,6 +1286,11 @@ document.addEventListener('input', ev => {
   if (el.dataset.input === 'search') {
     STATE.query = el.value;
     renderView();
+  } else if (el.dataset.input === 'pmSearch') {
+    STATE.pmQuery = el.value;
+    renderView();
+    const pm = document.querySelector('[data-input="pmSearch"]');
+    if (pm) { pm.focus(); pm.setSelectionRange(pm.value.length, pm.value.length); }
   } else if (el.dataset.input === 'searchList') {
     STATE.query = el.value;
     if (STATE.route === 'bookmarks') {
@@ -1216,7 +1330,13 @@ window.chrome?.webview?.addEventListener('message', event => {
     if (STATE.prefs['ui.animations']===false) STATE.prefs['motion.reduce']=true;
   }
   if (data.bookmarks) STATE.bookmarks = data.bookmarks;
-  if (data.history) STATE.history = data.history;
+  if (data.history) { STATE.history = data.history; const alive = new Set(data.history.map(h => h.url)); STATE.histSel = STATE.histSel.filter(u => alive.has(u)); }
+  if (typeof data.managerUnlocked === 'boolean') {
+    STATE.managerUnlocked = data.managerUnlocked;
+    if (!data.managerUnlocked) { STATE.managerEntries = []; STATE.pmEditIndex = -1; STATE.pmReveal = null; STATE.pmShow = false; }
+  }
+  if (Array.isArray(data.managerEntries)) STATE.managerEntries = data.managerEntries;
+  if (data.managerReveal) STATE.pmReveal = data.managerReveal;
   if (data.downloads) STATE.downloads = data.downloads;
   if (data.spaces) STATE.spaces = data.spaces;
   if (data.profiles) STATE.profiles = data.profiles;

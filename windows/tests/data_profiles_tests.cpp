@@ -493,6 +493,18 @@ int main() {
         hist.record(L"https://github.com/trending", L"Trending GitHub", 1700000000);
         hist.record(L"https://github.com/trending", L"Trending GitHub", 1700000010);
         hist.record(L"https://github.com/trending", L"Trending GitHub", 1700000020);
+        // Bulk removal (history multi-select) + late title update + CSV dump
+        CHECK(hist.updateTitle(L"https://github.com/trending", L"Trending GitHub Daily"));
+        CHECK(hist.entries.size() == 1 && hist.entries[0].title == L"Trending GitHub Daily");
+        hist.record(L"https://example.org/a", L"A", 1700000100);
+        hist.record(L"https://example.net/b", L"B", 1700000200);
+        hist.removeUrls({L"https://github.com/trending", L"https://example.net/b"});
+        CHECK(hist.entries.size() == 1 && hist.entries[0].url == L"https://example.org/a");
+        const std::string csvDump = hist.dumpCsv();
+        CHECK(csvDump.rfind("Title,URL,Visits,Last visited\r\n", 0) == 0);
+        CHECK(csvDump.find("example.org/a") != std::string::npos);
+        CHECK(csvDump.find("2023-") != std::string::npos); // 1700000100 = Nov 2023, local stamp
+
         std::vector<search::OpenTabEntry> tabs = {
             {7, L"GitHub Issues", L"https://github.com/issues", true, false}
         };

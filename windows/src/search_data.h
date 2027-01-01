@@ -20,6 +20,7 @@
 #include <functional>
 #include <mutex>
 #include <random>
+#include <set>
 #include <thread>
 #include <unordered_map>
 
@@ -1256,6 +1257,20 @@ struct HistoryStore {
             out += stamp; out += "\r\n";
         }
         return out;
+    }
+
+    // Bulk removal in one pass (history multi-select delete).
+    void removeUrls(const std::vector<std::wstring>& urls) {
+        if (urls.empty()) return;
+        std::set<std::wstring> exact(urls.begin(), urls.end());
+        std::set<std::wstring> keys;
+        for (const auto& u : urls) keys.insert(detail::CanonicalHistoryKey(u));
+        entries.erase(std::remove_if(entries.begin(), entries.end(),
+                      [&](const HistoryEntry& e) {
+                          return exact.count(e.url) || keys.count(detail::CanonicalHistoryKey(e.url));
+                      }),
+                      entries.end());
+        rebuildIndex();
     }
 
     void clearSince(int64_t cutoffEpoch) {

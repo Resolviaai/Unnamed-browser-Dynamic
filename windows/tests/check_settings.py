@@ -74,8 +74,18 @@ try {
   render();
   if(document.querySelector('.unsafe')|| !document.querySelector('[data-rpc="signInOptions"]')||
      !document.querySelector('[data-rpc="clearPasswords"]')) throw Error('password page');
-  for(const rpc of ['openManager','importLogins','exportLogins','eraseLogins'])
-    if(!document.querySelector('[data-rpc="'+rpc+'"]')) throw Error('missing '+rpc);
+  if(!document.querySelector('[data-rpc="openManager"]')) throw Error('missing openManager');
+  STATE.managerUnlocked=true;
+  STATE.managerEntries=[{origin:'https://example.com',user:'alice'}];
+  STATE.pmEditIndex=-1;
+  render();
+  for(const rpc of ['managerLock','importLogins','exportLogins'])
+    if(!document.querySelector('[data-rpc="'+rpc+'"]')) throw Error('missing unlocked '+rpc);
+  if(!document.querySelector('#pmForm')||!document.querySelector('[data-action="confirmEraseLogins"]')||
+     !document.querySelector('[data-action="pmEdit"]')) throw Error('manager form');
+  STATE.managerUnlocked=false;
+  STATE.managerEntries=[];
+  render();
   STATE.page='notifications';
   STATE.permissions=[{host:'https://sample.test',kind:'notifications',decision:'allow'}];
   render();
