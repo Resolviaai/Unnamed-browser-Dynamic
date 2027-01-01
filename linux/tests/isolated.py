@@ -26,6 +26,19 @@ class Fixture(BaseHTTPRequestHandler):
         pass
 
 
+def report_memory(proc):
+    # Sample only the subprocess group owned by this test. PSS apportions
+    # shared libraries among the processes using them instead of double counting.
+    for line in proc.stdout:
+        if line.strip() not in ("live", "sleeping"):
+            continue
+        rows = subprocess.check_output(["ps", "--cols", "160", "-eo", "pgid=,comm=,pss="], text=True)
+        group = [row.split() for row in rows.splitlines() if row.split()[0] == str(proc.pid)]
+        kib = sum(int(row[-1]) for row in group if row[-1].isdigit())
+        renderers = sum(row[1].startswith("WebKitWeb") for row in group)
+        print(f"{line.strip()}: {kib / 1024:.1f} MiB group PSS, {renderers} WebKit renderers", flush=True)
+
+
 def run(dbus, xvfb, browser, port):
     root = tempfile.mkdtemp(prefix="dynamic-browser-")
     try:
@@ -42,13 +55,23 @@ def run(dbus, xvfb, browser, port):
             path = Path(root, key)
             path.mkdir(mode=0o700)
             env[key] = str(path)
+        sample = os.environ.get("SAPPION_MEMORY_SAMPLE") == "1"
+        if sample:
+            env["SAPPION_MEMORY_SAMPLE"] = "1"
         proc = subprocess.Popen(
             [dbus, "--", xvfb, "-a", "-s", "-screen 0 1280x800x24 -nolisten tcp",
              browser, "--self-test"],
             env=env, cwd=root, start_new_session=True,
+            stdout=subprocess.PIPE if sample else None, text=True,
         )
         try:
-            return proc.wait(timeout=60)
+            if sample:
+                sampler = threading.Thread(target=report_memory, args=(proc,), daemon=True)
+                sampler.start()
+            status = proc.wait(timeout=60)
+            if sample:
+                sampler.join(timeout=2)
+            return status
         finally:
             try:
                 os.killpg(proc.pid, signal.SIGTERM)

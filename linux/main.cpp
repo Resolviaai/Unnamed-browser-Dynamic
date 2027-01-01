@@ -287,10 +287,11 @@ gboolean sleep_sweep(gpointer data) {
         p->snapshot = webkit_web_view_get_session_state(p->web);
         if (!p->snapshot) continue;
         p->resume_uri = uri;
-        // Drop just this view, retaining history in RAM. Never force-kill a
-        // renderer that WebKit could be sharing with another page.
+        // Every page is created independently, never as a related view.
+        // Dropping the widget alone leaves WebKit's renderer cached.
         auto old = std::exchange(p->web,nullptr);
         g_signal_handlers_disconnect_by_data(old,p);
+        webkit_web_view_terminate_web_process(old);
         gtk_stack_remove(GTK_STACK(p->root),GTK_WIDGET(old));
         g_object_unref(old);
     }
@@ -403,6 +404,7 @@ void style(GtkApplication*, gpointer) {
 }
 
 #ifdef DYNAMIC_BROWSER_SELF_TEST
+enum class Step { First, Second, Background, Release, Sleeping, Foreground, Restored };
 int test_status = 1;
 void smoke(GtkApplication* app,gpointer) {
     auto normal = create_window(app,false);
@@ -430,48 +432,84 @@ void smoke(GtkApplication* app,gpointer) {
         auto b = static_cast<Browser*>(data);
         auto tab = page_of(gtk_notebook_get_nth_page(b->book,0));
         auto stop = [b](bool ok, const char* step) {
-            if (!ok) g_printerr("Lifecycle failed at %s\\n",step);
+            if (!ok) g_printerr("Lifecycle failed at %s\n",step);
             test_status = ok ? 0 : 1;
             g_application_quit(G_APPLICATION(b->app));
             return G_SOURCE_REMOVE;
         };
         if (!tab || !tab->error.empty()) return stop(false,"load");
-        static int step = 0;
+        static Step step = Step::First;
+        static gint64 wait_until = 0;
+        const auto now = g_get_monotonic_time();
+        if (now < wait_until) return G_SOURCE_CONTINUE;
+        const bool sample = g_getenv("SAPPION_MEMORY_SAMPLE");
         const std::string origin = g_getenv("SAPPION_TEST_ORIGIN");
-        if (step == 2) {
-            gtk_notebook_set_current_page(b->book,0);
-            if (!tab->web || tab->snapshot) return stop(false,"restore");
-            ++step;
-            return G_SOURCE_CONTINUE;
-        }
-        if (!tab->web || webkit_web_view_is_loading(tab->web)) return G_SOURCE_CONTINUE;
-        auto uri = webkit_web_view_get_uri(tab->web);
-        if (!uri || origin + (step ? "/second" : "/first") != uri || !webkit_web_view_get_title(tab->web))
-            return G_SOURCE_CONTINUE;
-        if (step == 0) {
+        auto ready = [&](Page* page, const char* path) {
+            if (!page || !page->web || webkit_web_view_is_loading(page->web)) return false;
+            const auto uri = webkit_web_view_get_uri(page->web);
+            return uri && origin + path == uri && webkit_web_view_get_title(page->web);
+        };
+        switch (step) {
+        case Step::First:
+            if (!ready(tab,"/first")) break;
             navigate(tab,origin+"/second");
-        } else if (step == 1) {
+            step=Step::Second;
+            break;
+        case Step::Second:
+            if (!ready(tab,"/second")) break;
             tab->last_active_sec -= idle_sleep_seconds + 1;
             sleep_sweep(b);
             if (!tab->web) return stop(false,"foreground");
             add_tab(b);
             sleep_sweep(b);
             if (!tab->web) return stop(false,"grace period");
+            navigate(current(b),origin+"/first");
+            step=Step::Background;
+            break;
+        case Step::Background:
+            if (!ready(current(b),"/first")) break;
             tab->last_active_sec -= idle_sleep_seconds + 1;
             tab->edited = true;
             sleep_sweep(b);
             if (!tab->web) return stop(false,"draft");
             tab->edited = false;
+            tab->submitted = true;
             sleep_sweep(b);
-            if (tab->web || !tab->snapshot || current(b)->web) return stop(false,"discard");
-        } else {
+            if (!tab->web) return stop(false,"submission");
+            tab->submitted = false;
+            if (sample) {
+                g_print("live\n");
+                wait_until = now + 300000;
+            }
+            step=Step::Release;
+            break;
+        case Step::Release:
+            sleep_sweep(b);
+            if (tab->web || !tab->snapshot || !current(b)->web) return stop(false,"discard");
+            if (sample) wait_until = now + 3 * G_USEC_PER_SEC;
+            step=Step::Sleeping;
+            break;
+        case Step::Sleeping:
+            if (!current(b)->error.empty() || !ready(current(b),"/first")) return stop(false,"foreground renderer");
+            if (sample) {
+                g_print("sleeping\n");
+                wait_until = now + 300000;
+            }
+            step=Step::Foreground;
+            break;
+        case Step::Foreground:
+            gtk_notebook_set_current_page(b->book,0);
+            if (!tab->web || tab->snapshot) return stop(false,"restore");
+            step=Step::Restored;
+            break;
+        case Step::Restored:
+            if (!ready(tab,"/second")) break;
             if (!webkit_web_view_can_go_back(tab->web) ||
                 webkit_web_view_get_network_session(tab->web) != b->session) return stop(false,"history");
             close_tab(tab);
             sleep_sweep(b);
-            return stop(current(b) && !current(b)->web,"close");
+            return stop(ready(current(b),"/first") && current(b)->error.empty(),"close");
         }
-        ++step;
         return G_SOURCE_CONTINUE;
     },normal);
     g_timeout_add(25,+[](gpointer data)->gboolean{

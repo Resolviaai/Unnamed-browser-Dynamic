@@ -2,6 +2,17 @@
 
 The native GTK4 shell uses the system WebKitGTK 6.0 engine. Blank tabs use GTK controls until navigation. Both address fields submit to the same URL policy. A private window gets its own in-memory network session. There is no custom password store, account sync or saved-login import.
 
+## Ubuntu 24.04 x86-64 prerelease
+
+Download the matching Debian package and checksum from [GitHub Releases](https://github.com/Resolviaai/Unnamed-browser-Dynamic/releases/tag/v1.0.32-linux.1). From the download folder, verify the checksum before installing.
+
+```sh
+sha256sum -c sappion-1.0.32-linux.1-x86_64.deb.sha256 &&
+sudo apt install ./sappion-1.0.32-linux.1-x86_64.deb
+```
+
+Start **SAPPION** from the app menu or run `dynamic-browser` as your normal desktop user. Ubuntu supplies the WebKit engine. The package does not include the Windows features listed in the project changelog. On other distributions use the source build.
+
 ## Build on Linux
 
 For Ubuntu 24.04, install the build and test dependencies.
@@ -55,7 +66,7 @@ Ctrl+L focuses the address field. Ctrl+T creates a tab. Ctrl+W closes one. Ctrl+
 
 ### Memory
 
-Measure the full process tree, including WebKit renderers and network helpers. The window process alone understates memory use. An empty tab starts without a WebView. Once a minute the browser checks for background tabs that have been idle for at least ten minutes. It releases eligible views while keeping their navigation history in memory. Returning to a sleeping tab reloads its page.
+Measure the full process tree, including WebKit renderers and network helpers. The window process alone understates memory use. An empty tab starts without a WebView. Once a minute the browser checks for background tabs that have been idle for at least ten minutes. It terminates the idle view’s renderer and releases the view while retaining navigation history in memory. Returning to a sleeping tab reloads its page.
 
 The sweep skips the foreground page, loading pages, audible pages, failed loads, tabs with detected editing keys and tabs that submitted non-GET requests. These checks cannot detect every change made inside a site. Save important drafts before leaving a tab. Pages can lose transient state or need a connection to resume.
 
@@ -67,7 +78,9 @@ WebKit compiles a bounded set of third-party HTTP(S) blocking rules locally. Wil
 
 ### Test coverage
 
-The portable policy test covers navigation, unsafe search input and rule generation. The separate GTK smoke test checks blank windows defer network session creation, sessions remain ephemeral, filter compilation and removal complete, and a loopback fixture loads. It also fast-forwards the idle timestamp, checks foreground and draft protection, and verifies sleep, restore, history and close. Verify network blocking on a controlled third-party fixture before claiming measured blocking effectiveness.
+The portable policy test covers navigation, unsafe search input and rule generation. The separate GTK smoke test checks blank windows defer network session creation, sessions remain ephemeral, filter compilation and removal complete, and a loopback fixture loads. It also fast-forwards the idle timestamp, checks foreground and draft protection, and verifies sleep, restore, history and close. Two pages on the same loopback origin exercise the foreground and sleeping paths. Use `SAPPION_MEMORY_SAMPLE=1 ctest -V --test-dir build/linux` with procps installed to compare the test process group’s proportional set size and renderer count before and after sleep. This includes Xvfb and test helpers. It is a diagnostic, not a site-independent memory target.
+
+To generate the Debian package after passing tests on Ubuntu, install `dpkg-dev` and run `(cd build/linux && cpack -G DEB)`. The package includes only the production binary, desktop files, license and documentation.
 
 ## Current boundaries
 

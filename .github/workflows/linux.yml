@@ -19,7 +19,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build g++ pkg-config libgtk-4-dev libwebkitgtk-6.0-dev \
+            cmake ninja-build g++ pkg-config dpkg-dev libgtk-4-dev libwebkitgtk-6.0-dev \
             python3 dbus-daemon xvfb xauth desktop-file-utils \
             fonts-dejavu-core bubblewrap xdg-dbus-proxy
       - name: Build browser and test binaries
@@ -48,3 +48,13 @@ jobs:
           desktop-file-validate share/applications/org.dynamicbrowser.Browser.desktop
           test -x bin/dynamic-browser
           test -s share/icons/hicolor/1024x1024/apps/dynamic-browser.png
+      - name: Verify Ubuntu prerelease packaging
+        working-directory: build/linux
+        run: |
+          cpack -G DEB
+          sha256sum -c sappion-*.deb.sha256
+          dpkg-deb -x sappion-*.deb "$RUNNER_TEMP/packaged"
+          cmp dynamic-browser "$RUNNER_TEMP/packaged/usr/bin/dynamic-browser"
+          test ! -e "$RUNNER_TEMP/packaged/usr/bin/browser-smoke"
+          desktop-file-validate "$RUNNER_TEMP/packaged/usr/share/applications/org.dynamicbrowser.Browser.desktop"
+          apt-get -s install ./sappion-*.deb
