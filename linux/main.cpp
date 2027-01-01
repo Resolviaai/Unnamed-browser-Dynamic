@@ -12,9 +12,7 @@ using dynamic_browser::allow_navigation;
 namespace tokens = dynamic_browser::tokens;
 constexpr auto app_id = "org.dynamicbrowser.Browser";
 constexpr auto name = "SAPPION";
-// Background tabs keep a full WebKit web process (often 150-250 MB each).
-// After this idle time their processes are terminated and the tab reloads
-// on next visit - the main fix for runaway RSS with several tabs open.
+// A background view is released only after a continuous idle interval.
 constexpr auto idle_sleep_seconds = gint64{600};
 constexpr auto sleep_sweep_interval_seconds = guint{60};
 struct Browser {
@@ -26,7 +24,6 @@ struct Browser {
     dynamic_browser::ContentFilter filters;
     GtkWidget* filter_menu{};
     bool isolated{};
-    Page* current_page{};
     guint sleep_timer{};
     ~Browser() { g_clear_object(&session); }
 };
@@ -36,9 +33,12 @@ struct Page {
     WebKitWebView* web{};
     std::string error;
     gint64 last_active_sec{};
-    bool sleeping{};
+    bool edited{}, submitted{};
+    WebKitWebViewSessionState* snapshot{};
+    std::string resume_uri;
     // Async WebKit events may outlive the removed notebook entry.
     ~Page() {
+        if (snapshot) webkit_web_view_session_state_unref(snapshot);
         if (web) {
             g_signal_handlers_disconnect_by_data(web,this);
             g_object_unref(web);
@@ -98,7 +98,11 @@ gboolean decide(WebKitWebView*, WebKitPolicyDecision* d, WebKitPolicyDecisionTyp
     if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION) {
         auto action = webkit_navigation_policy_decision_get_navigation_action(WEBKIT_NAVIGATION_POLICY_DECISION(d));
         const char* uri = webkit_uri_request_get_uri(webkit_navigation_action_get_request(action));
-        if (uri && allow_navigation(uri)) return FALSE;
+        if (uri && allow_navigation(uri)) {
+            const char* method = webkit_uri_request_get_http_method(webkit_navigation_action_get_request(action));
+            if (method && g_ascii_strcasecmp(method,"GET")) p->submitted = true;
+            return FALSE;
+        }
     }
     webkit_policy_decision_ignore(d);
     note(p,"Blocked an unsupported destination or pop-up.");
@@ -107,6 +111,7 @@ gboolean decide(WebKitWebView*, WebKitPolicyDecision* d, WebKitPolicyDecisionTyp
 void update(WebKitWebView*, GParamSpec*, Page* p) { refresh(p); }
 void load_changed(WebKitWebView*, WebKitLoadEvent event, Page* p) {
     if (event == WEBKIT_LOAD_STARTED) note(p,"");
+    if (event == WEBKIT_LOAD_COMMITTED) p->edited = false;
     refresh(p,event == WEBKIT_LOAD_COMMITTED);
 }
 gboolean failed(WebKitWebView*, WebKitLoadEvent, const char*, GError* err, Page* p) {
@@ -147,11 +152,23 @@ void activate_view(Page* p) {
     g_signal_connect(web,"load-changed",G_CALLBACK(load_changed),p);
     g_signal_connect(web,"load-failed",G_CALLBACK(failed),p);
     g_signal_connect(web,"web-process-terminated",G_CALLBACK(+[](WebKitWebView*, WebKitWebProcessTerminationReason, Page* page) {
-        if (!page->sleeping) note(page,"This page stopped unexpectedly. Reload to try again.");
+        note(page,"This page stopped unexpectedly. Reload to try again.");
         refresh(page);
     }),p);
     for (auto signal : {"notify::title","notify::favicon","notify::uri","notify::is-loading"})
         g_signal_connect(web,signal,G_CALLBACK(update),p);
+    // Do not discard a possible draft. Observe editing gestures without
+    // storing keystrokes or injecting script into websites.
+    auto keys = gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(keys,GTK_PHASE_CAPTURE);
+    g_signal_connect(keys,"key-pressed",G_CALLBACK(+[](GtkEventControllerKey*, guint key, guint, GdkModifierType mod, Page* page)->gboolean {
+        if ((gdk_keyval_to_unicode(key) && !(mod & (GDK_CONTROL_MASK | GDK_ALT_MASK))) ||
+            key == GDK_KEY_Delete || key == GDK_KEY_BackSpace ||
+            (mod & GDK_CONTROL_MASK && (gdk_keyval_to_lower(key)==GDK_KEY_v || gdk_keyval_to_lower(key)==GDK_KEY_x)) ||
+            (mod & GDK_SHIFT_MASK && key==GDK_KEY_Insert)) page->edited = true;
+        return FALSE;
+    }),p);
+    gtk_widget_add_controller(GTK_WIDGET(web),keys);
     gtk_widget_set_hexpand(GTK_WIDGET(web),TRUE);
     gtk_widget_set_vexpand(GTK_WIDGET(web),TRUE);
     gtk_stack_add_named(GTK_STACK(p->root),GTK_WIDGET(web),"web");
@@ -201,7 +218,8 @@ void close_tab(Page* p) {
     if (i >= 0) gtk_notebook_remove_page(b->book,i);
 }
 void add_tab(Browser* b, const std::string& uri) {
-    auto p = new Page{b,nullptr,nullptr,nullptr,nullptr,nullptr,{}};
+    auto p = new Page{};
+    p->browser = b;
     p->root = gtk_stack_new();
     g_object_set_data_full(G_OBJECT(p->root),"dynamic-page",p,[](gpointer data){delete static_cast<Page*>(data);});
     auto blank = gtk_center_box_new();
@@ -231,39 +249,50 @@ void add_tab(Browser* b, const std::string& uri) {
     const int idx = gtk_notebook_append_page(b->book,p->root,tab);
     gtk_notebook_set_tab_reorderable(b->book,p->root,TRUE);
     gtk_notebook_set_current_page(b->book,idx);
-    b->current_page = p; // add_tab always selects the new page
-    p->last_active_sec = g_get_real_time() / G_USEC_PER_SEC;
+    p->last_active_sec = g_get_monotonic_time() / G_USEC_PER_SEC;
     if (!uri.empty()) navigate(p,uri);
     else gtk_widget_grab_focus(p->entry);
     refresh(p,true);
 }
-void switched(GtkNotebook*, GtkWidget* page, guint, Browser* b) {
-    const auto now = g_get_real_time() / G_USEC_PER_SEC;
-    if (b->current_page && b->current_page != page_of(page)) b->current_page->last_active_sec = now;
+void leaving(GtkNotebook*, GtkWidget*, guint, Browser* b) {
+    // Runs before GTK changes the selection. No pointer to a removed tab is retained.
+    if (auto old = current(b)) old->last_active_sec = g_get_monotonic_time() / G_USEC_PER_SEC;
+}
+void switched(GtkNotebook*, GtkWidget* page, guint, Browser*) {
     if (auto p = page_of(page)) {
-        if (p->sleeping && p->web) {
-            // Deliberate sleep termination: respawn the web process on focus.
-            p->sleeping = false;
-            if (const char* uri = webkit_web_view_get_uri(p->web); uri && *uri)
-                webkit_web_view_load_uri(p->web,uri);
+        if (p->snapshot) {
+            activate_view(p);
+            webkit_web_view_restore_session_state(p->web,p->snapshot);
+            webkit_web_view_session_state_unref(std::exchange(p->snapshot,nullptr));
+            auto item = webkit_back_forward_list_get_current_item(webkit_web_view_get_back_forward_list(p->web));
+            if (item) webkit_web_view_go_to_back_forward_list_item(p->web,item);
+            else webkit_web_view_load_uri(p->web,p->resume_uri.c_str());
+            p->resume_uri.clear();
         }
-        p->last_active_sec = now;
-        b->current_page = p;
         refresh(p,true);
         gtk_widget_grab_focus(p->web ? GTK_WIDGET(p->web) : p->entry);
     }
 }
-// Terminate idle background web processes; the tab reloads on next switch.
 gboolean sleep_sweep(gpointer data) {
     auto b = static_cast<Browser*>(data);
-    const auto now = g_get_real_time() / G_USEC_PER_SEC;
+    const auto now = g_get_monotonic_time() / G_USEC_PER_SEC;
     const int n = gtk_notebook_get_n_pages(b->book);
     for (int i = 0; i < n; ++i) {
         auto p = page_of(gtk_notebook_get_nth_page(b->book,i));
-        if (!p || !p->web || p->sleeping || p == b->current_page) continue;
-        if (now - p->last_active_sec < idle_sleep_seconds) continue;
-        p->sleeping = true;
-        webkit_web_view_try_terminate_web_process(p->web);
+        if (!p || !p->web || p == current(b) || p->edited || p->submitted || !p->error.empty() ||
+            now - p->last_active_sec < idle_sleep_seconds || webkit_web_view_is_loading(p->web) ||
+            webkit_web_view_is_playing_audio(p->web)) continue;
+        const char* uri = webkit_web_view_get_uri(p->web);
+        if (!uri || !allow_navigation(uri)) continue;
+        p->snapshot = webkit_web_view_get_session_state(p->web);
+        if (!p->snapshot) continue;
+        p->resume_uri = uri;
+        // Drop just this view, retaining history in RAM. Never force-kill a
+        // renderer that WebKit could be sharing with another page.
+        auto old = std::exchange(p->web,nullptr);
+        g_signal_handlers_disconnect_by_data(old,p);
+        gtk_stack_remove(GTK_STACK(p->root),GTK_WIDGET(old));
+        g_object_unref(old);
     }
     return G_SOURCE_CONTINUE;
 }
@@ -335,6 +364,7 @@ Browser* create_window(GtkApplication* app, bool isolated, const std::string& ur
     gtk_notebook_set_scrollable(b->book,TRUE);
     gtk_notebook_set_show_border(b->book,FALSE);
     gtk_widget_set_vexpand(GTK_WIDGET(b->book),TRUE);
+    g_signal_connect(b->book,"switch-page",G_CALLBACK(leaving),b);
     g_signal_connect_after(b->book,"switch-page",G_CALLBACK(switched),b);
     gtk_box_append(GTK_BOX(column),GTK_WIDGET(b->book));
     b->sleep_timer = g_timeout_add_seconds(sleep_sweep_interval_seconds,G_SOURCE_FUNC(sleep_sweep),b);
@@ -362,7 +392,11 @@ void style(GtkApplication*, gpointer) {
         "notebook > header tab button {padding:2px; min-width:20px; min-height:20px;}"
         ".center-search {font-size:15.5px; padding:0 18px; border-radius:12px;}"
         ".dim-label {font-size:" + px(tokens::kSmallFontSize) + ";} .warning {padding:6px;}";
+#if GTK_CHECK_VERSION(4,12,0)
+    gtk_css_provider_load_from_string(css,style.c_str());
+#else
     gtk_css_provider_load_from_data(css,style.c_str(),-1);
+#endif
     gtk_style_context_add_provider_for_display(gdk_display_get_default(),GTK_STYLE_PROVIDER(css),
                                               GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
     g_object_unref(css);
@@ -390,12 +424,56 @@ void smoke(GtkApplication* app,gpointer) {
     if (!p || gtk_notebook_get_n_pages(normal->book)!=1) return fail();
     activate_view(p);
     if (webkit_web_view_get_network_session(p->web) != normal->session) return fail();
-    g_signal_connect(p->web,"load-changed",G_CALLBACK(+[](WebKitWebView*, WebKitLoadEvent ev,Page* page){
-        if (ev == WEBKIT_LOAD_FINISHED) {
-            test_status = page->error.empty() ? 0 : 1;
-            g_application_quit(G_APPLICATION(page->browser->app));
+    // Poll across view replacement. The first two pages must be in the
+    // restored history and sleeping must never affect the foreground tab.
+    g_timeout_add(40,+[](gpointer data)->gboolean {
+        auto b = static_cast<Browser*>(data);
+        auto tab = page_of(gtk_notebook_get_nth_page(b->book,0));
+        auto stop = [b](bool ok, const char* step) {
+            if (!ok) g_printerr("Lifecycle failed at %s\\n",step);
+            test_status = ok ? 0 : 1;
+            g_application_quit(G_APPLICATION(b->app));
+            return G_SOURCE_REMOVE;
+        };
+        if (!tab || !tab->error.empty()) return stop(false,"load");
+        static int step = 0;
+        const std::string origin = g_getenv("SAPPION_TEST_ORIGIN");
+        if (step == 2) {
+            gtk_notebook_set_current_page(b->book,0);
+            if (!tab->web || tab->snapshot) return stop(false,"restore");
+            ++step;
+            return G_SOURCE_CONTINUE;
         }
-    }),p);
+        if (!tab->web || webkit_web_view_is_loading(tab->web)) return G_SOURCE_CONTINUE;
+        auto uri = webkit_web_view_get_uri(tab->web);
+        if (!uri || origin + (step ? "/second" : "/first") != uri || !webkit_web_view_get_title(tab->web))
+            return G_SOURCE_CONTINUE;
+        if (step == 0) {
+            navigate(tab,origin+"/second");
+        } else if (step == 1) {
+            tab->last_active_sec -= idle_sleep_seconds + 1;
+            sleep_sweep(b);
+            if (!tab->web) return stop(false,"foreground");
+            add_tab(b);
+            sleep_sweep(b);
+            if (!tab->web) return stop(false,"grace period");
+            tab->last_active_sec -= idle_sleep_seconds + 1;
+            tab->edited = true;
+            sleep_sweep(b);
+            if (!tab->web) return stop(false,"draft");
+            tab->edited = false;
+            sleep_sweep(b);
+            if (tab->web || !tab->snapshot || current(b)->web) return stop(false,"discard");
+        } else {
+            if (!webkit_web_view_can_go_back(tab->web) ||
+                webkit_web_view_get_network_session(tab->web) != b->session) return stop(false,"history");
+            close_tab(tab);
+            sleep_sweep(b);
+            return stop(current(b) && !current(b)->web,"close");
+        }
+        ++step;
+        return G_SOURCE_CONTINUE;
+    },normal);
     g_timeout_add(25,+[](gpointer data)->gboolean{
         auto b = static_cast<Browser*>(data);
         if (b->filters.pending()) return G_SOURCE_CONTINUE;
@@ -409,7 +487,7 @@ void smoke(GtkApplication* app,gpointer) {
             g_application_quit(G_APPLICATION(b->app));
             return G_SOURCE_REMOVE;
         }
-        webkit_web_view_load_html(web,"<!doctype html><title>Offline test</title><p>Loaded</p>",nullptr);
+        navigate(current(b),std::string(g_getenv("SAPPION_TEST_ORIGIN"))+"/first");
         return G_SOURCE_REMOVE;
     },normal);
     g_timeout_add_seconds(30, +[](gpointer data)->gboolean{
@@ -423,7 +501,7 @@ int main(int argc, char** argv) {
     umask(0077);
     std::string initial;
 #ifdef DYNAMIC_BROWSER_SELF_TEST
-    if (argc != 2 || std::string_view(argv[1]) != "--self-test") return 2;
+    if (!g_getenv("SAPPION_TEST_ORIGIN") || argc != 2 || std::string_view(argv[1]) != "--self-test") return 2;
 #else
     if (argc > 2 || (argc == 2 && !allow_navigation(argv[1]))) return 2;
     if (argc == 2) initial = argv[1];

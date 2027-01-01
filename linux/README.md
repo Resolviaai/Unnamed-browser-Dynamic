@@ -19,7 +19,7 @@ sudo pacman -Syu --needed git base-devel cmake ninja pkgconf gtk4 webkitgtk-6.0 
 
 ## Get the source and update it
 
-On the Linux computer, use a private-repo account with read access. Clone once if needed. The folder with both `linux/` and `windows/` is the repository root.
+Clone the public repository once if needed. The folder with both `linux/` and `windows/` is the repository root.
 
 ```sh
 git clone https://github.com/Resolviaai/Unnamed-browser-Dynamic.git "$HOME/Dynamic"
@@ -55,7 +55,9 @@ Ctrl+L focuses the address field. Ctrl+T creates a tab. Ctrl+W closes one. Ctrl+
 
 ### Memory
 
-Each tab keeps its own WebKit web process (`WebKitWebProcess`), which commonly holds 150-250 MB for a busy page - the browser process itself only accounts for a few tens of MB. A background tab's web process is terminated after ten idle minutes; the tab reloads automatically when you switch back to it. If tabs still grow large on a specific site, close the tab or the window to release that memory.
+Measure the full process tree, including WebKit renderers and network helpers. The window process alone understates memory use. An empty tab starts without a WebView. Once a minute the browser checks for background tabs that have been idle for at least ten minutes. It releases eligible views while keeping their navigation history in memory. Returning to a sleeping tab reloads its page.
+
+The sweep skips the foreground page, loading pages, audible pages, failed loads, tabs with detected editing keys and tabs that submitted non-GET requests. These checks cannot detect every change made inside a site. Save important drafts before leaving a tab. Pages can lose transient state or need a connection to resume.
 
 ### Content filters
 
@@ -65,7 +67,7 @@ WebKit compiles a bounded set of third-party HTTP(S) blocking rules locally. Wil
 
 ### Test coverage
 
-The portable policy test covers navigation, unsafe search input and rule generation. The separate GTK smoke test checks blank windows defer network session creation, sessions remain ephemeral, filter compilation and removal complete, and an offline page loads. Verify network blocking on a controlled third-party fixture before claiming measured blocking effectiveness.
+The portable policy test covers navigation, unsafe search input and rule generation. The separate GTK smoke test checks blank windows defer network session creation, sessions remain ephemeral, filter compilation and removal complete, and a loopback fixture loads. It also fast-forwards the idle timestamp, checks foreground and draft protection, and verifies sleep, restore, history and close. Verify network blocking on a controlled third-party fixture before claiming measured blocking effectiveness.
 
 ## Current boundaries
 

@@ -1,5 +1,7 @@
 """Run the test-only browser on its own display, session bus and empty user dirs."""
 
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import threading
 import os
 from pathlib import Path
 import shutil
@@ -9,11 +11,27 @@ import sys
 import tempfile
 
 
-def run(dbus, xvfb, browser):
+class Fixture(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path not in ("/first", "/second"):
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(b"<!doctype html><title>Offline fixture</title><p>Loaded</p>")
+
+    def log_message(self, *args):
+        pass
+
+
+def run(dbus, xvfb, browser, port):
     root = tempfile.mkdtemp(prefix="dynamic-browser-")
     try:
         env = {
             "PATH": os.environ["PATH"],
+            "SAPPION_TEST_ORIGIN": f"http://127.0.0.1:{port}",
             "LANG": "C.UTF-8",
             "GDK_BACKEND": "x11",
             "GTK_A11Y": "none",
@@ -48,4 +66,9 @@ def run(dbus, xvfb, browser):
 
 
 if __name__ == "__main__":
-    sys.exit(run(*sys.argv[1:]))
+    with HTTPServer(("127.0.0.1", 0), Fixture) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            sys.exit(run(*sys.argv[1:], server.server_port))
+        finally:
+            server.shutdown()
