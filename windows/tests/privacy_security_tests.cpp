@@ -183,22 +183,48 @@ static void TestShield() {
 static void TestPermissions() {
     search::PermissionStore store;
     EXPECT(store.get(L"https://www.Example.COM:8443/app", search::PermissionKind::Camera) == search::PermissionDecision::Ask);
-    EXPECT(store.get(L"example.com", search::PermissionKind::Camera, search::PermissionDecision::Deny) == search::PermissionDecision::Deny);
+    EXPECT(store.get(L"https://www.example.com:8443", search::PermissionKind::Camera, search::PermissionDecision::Deny) == search::PermissionDecision::Deny);
 
     store.set(L"https://www.Example.COM:8443/app", search::PermissionKind::Camera, search::PermissionDecision::Allow);
-    store.set(L"example.com", search::PermissionKind::Notifications, search::PermissionDecision::Deny);
-    store.set(L"example.com", search::PermissionKind::ThirdPartyCookies, search::PermissionDecision::Allow);
-    store.set(L"example.com", search::PermissionKind::Shield, search::PermissionDecision::Deny);
+    store.set(L"https://example.com", search::PermissionKind::Notifications, search::PermissionDecision::Deny);
+    store.set(L"https://example.com", search::PermissionKind::ThirdPartyCookies, search::PermissionDecision::Allow);
+    store.set(L"https://example.com", search::PermissionKind::Shield, search::PermissionDecision::Deny);
     store.allowHttpForHost(L"http://intranet.local:8080/status", true);
 
-    EXPECT(store.get(L"example.com", search::PermissionKind::Camera) == search::PermissionDecision::Allow);
-    EXPECT(store.get(L"example.com", search::PermissionKind::Notifications) == search::PermissionDecision::Deny);
-    EXPECT(store.get(L"other.example.com", search::PermissionKind::Camera) == search::PermissionDecision::Ask); // exact host!
+    EXPECT(store.get(L"https://www.example.com:8443", search::PermissionKind::Camera) == search::PermissionDecision::Allow);
+    EXPECT(store.get(L"https://example.com", search::PermissionKind::Notifications) == search::PermissionDecision::Deny);
+    EXPECT(store.get(L"https://other.example.com", search::PermissionKind::Camera) == search::PermissionDecision::Ask); // exact host!
     EXPECT(store.isHttpAllowed(L"intranet.local"));
     EXPECT(!store.isHttpAllowed(L"other.local"));
-    EXPECT(store.hostCount() == 1);
+    EXPECT(store.hostCount() == 2);
     EXPECT(store.ruleCount() == 4);
-    EXPECT(store.listForHost(L"www.example.com").size() == 4);
+    EXPECT(store.listForHost(L"https://example.com:443").size() == 3);
+
+    using search::perm_detail::NormalizeOrigin;
+    using search::PermissionKind;
+    using search::PermissionDecision;
+    for (auto other : {L"https://example.com:8443", L"https://www.example.com",
+                       L"http://www.example.com:8443", L"https://www.example.com.:8443",
+                       L"https://www.example.com:8444", L"www.example.com:8443"}) {
+        EXPECT(store.get(other, PermissionKind::Camera) == PermissionDecision::Ask);
+    }
+    EXPECT(store.get(L"HTTPS://example.com:443/path?x", PermissionKind::Notifications) == PermissionDecision::Deny);
+    EXPECT(NormalizeOrigin(L"http://Example.com:080/") == L"http://example.com");
+    EXPECT(NormalizeOrigin(L"https://[0:0:0:0:0:0:0:1]:8080/page") == L"https://[::1]:8080");
+    EXPECT(NormalizeOrigin(L"Example.com:443", true) == L"https://example.com");
+    for (auto bad : {L"file:///foo", L"data:text/html,hi", L"null", L"https://", L"https://a@b",
+                     L"https://a\\b", L"https://a:0", L"https://a:65536", L"https://a:1x",
+                     L"https://a:", L"https://[::1]xyz", L"https://[not-an-ip]", L"https://a b"}) {
+        EXPECT(!store.set(bad, PermissionKind::Camera, PermissionDecision::Allow));
+    }
+    search::PermissionStore migrated;
+    search::Json old;
+    EXPECT(search::Json::parse(R"({"version":1,"sites":{"example.com":{"camera":"allow","notifications":"deny"}},"httpAllowed":["intranet.local"]})", old));
+    EXPECT(migrated.fromJson(old));
+    EXPECT(migrated.get(L"https://example.com", PermissionKind::Camera) == PermissionDecision::Ask);
+    EXPECT(migrated.get(L"https://example.com", PermissionKind::Notifications) == PermissionDecision::Deny);
+    EXPECT(migrated.isHttpAllowed(L"intranet.local"));
+    EXPECT(migrated.toJson().getNum("version", 0) == 2);
 
     // WebView2 enum numeric mapping check
     EXPECT(search::PermissionKindFromWebView2Int(1) == search::PermissionKind::Microphone);
@@ -208,7 +234,7 @@ static void TestPermissions() {
     EXPECT(search::PermissionKindFromWebView2Int(6) == search::PermissionKind::ClipboardRead);
     EXPECT(search::PermissionKindFromWebView2Int(9) == search::PermissionKind::Autoplay);
     EXPECT(search::PermissionKindFromWebView2Int(11) == search::PermissionKind::Midi);
-    EXPECT(search::PermissionKindFromWebView2Int(12) == search::PermissionKind::Popups);
+    EXPECT(!search::PermissionKindFromWebView2Int(12).has_value());
     EXPECT(!search::PermissionKindFromWebView2Int(5).has_value());
     EXPECT(search::PermissionDecisionToWebView2StateInt(search::PermissionDecision::Ask) == 0);
     EXPECT(search::PermissionDecisionToWebView2StateInt(search::PermissionDecision::Allow) == 1);
@@ -221,16 +247,16 @@ static void TestPermissions() {
 
     search::PermissionStore loaded;
     EXPECT(loaded.load(file));
-    EXPECT(loaded.get(L"example.com", search::PermissionKind::Camera) == search::PermissionDecision::Allow);
-    EXPECT(loaded.get(L"example.com", search::PermissionKind::Notifications) == search::PermissionDecision::Deny);
-    EXPECT(loaded.get(L"example.com", search::PermissionKind::ThirdPartyCookies) == search::PermissionDecision::Allow);
+    EXPECT(loaded.get(L"https://www.example.com:8443", search::PermissionKind::Camera) == search::PermissionDecision::Allow);
+    EXPECT(loaded.get(L"https://example.com", search::PermissionKind::Notifications) == search::PermissionDecision::Deny);
+    EXPECT(loaded.get(L"https://example.com", search::PermissionKind::ThirdPartyCookies) == search::PermissionDecision::Allow);
     EXPECT(loaded.isHttpAllowed(L"intranet.local"));
     EXPECT(loaded.toJson().dump().find("camera") != std::string::npos);
 
     // Reset & remove
-    EXPECT(loaded.reset(L"example.com", search::PermissionKind::Camera));
-    EXPECT(loaded.get(L"example.com", search::PermissionKind::Camera) == search::PermissionDecision::Ask);
-    EXPECT(loaded.removeHost(L"example.com"));
+    EXPECT(loaded.reset(L"https://www.example.com:8443", search::PermissionKind::Camera));
+    EXPECT(loaded.get(L"https://www.example.com:8443", search::PermissionKind::Camera) == search::PermissionDecision::Ask);
+    EXPECT(loaded.removeHost(L"https://example.com"));
     EXPECT(loaded.hostCount() == 0);
     EXPECT(loaded.removeHost(L"intranet.local"));
     EXPECT(!loaded.isHttpAllowed(L"intranet.local"));
@@ -243,7 +269,7 @@ static void TestPermissions() {
     for (int t = 0; t < 4; ++t) {
         threads.emplace_back([&, t]() {
             for (int i = 0; i < 250; ++i) {
-                std::wstring h = L"site" + std::to_wstring((i + t) % 20) + L".example";
+                std::wstring h = L"https://site" + std::to_wstring((i + t) % 20) + L".example";
                 store.set(h, search::PermissionKind::Notifications,
                           (i % 2 == 0) ? search::PermissionDecision::Allow : search::PermissionDecision::Deny);
                 (void)store.get(h, search::PermissionKind::Notifications);

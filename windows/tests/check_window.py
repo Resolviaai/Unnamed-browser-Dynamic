@@ -15,14 +15,22 @@ user.MonitorFromWindow.restype = wt.HANDLE
 user.GetMonitorInfoW.argtypes = (wt.HANDLE, ct.POINTER(Monitor))
 user.ShowWindowAsync.argtypes = (wt.HWND, ct.c_int)
 user.GetWindowRect.argtypes = (wt.HWND, ct.POINTER(wt.RECT))
+user.GetClientRect.argtypes = (wt.HWND, ct.POINTER(wt.RECT))
+user.ClientToScreen.argtypes = (wt.HWND, ct.POINTER(wt.POINT))
 user.IsZoomed.argtypes = (wt.HWND,)
 user.GetWindowThreadProcessId.argtypes = (wt.HWND, ct.POINTER(wt.DWORD))
 def coords(r):
     return (r.left, r.top, r.right, r.bottom)
 
-def run(exe, folder):
+def client_bounds(hwnd):
+    rect, origin = wt.RECT(), wt.POINT()
+    assert user.GetClientRect(hwnd, ct.byref(rect))
+    assert user.ClientToScreen(hwnd, ct.byref(origin))
+    return (origin.x, origin.y, origin.x + rect.right, origin.y + rect.bottom)
+
+def run(exe, folder, layout):
     found = []
-    with subprocess.Popen([exe, "--blank-bench", str(Path(folder) / "result.json"), "--hold-ms", "3500"]) as app:
+    with subprocess.Popen([exe, "--blank-bench", str(Path(folder) / "result.json"), "--hold-ms", "2500", *layout]) as app:
         @ct.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
         def visit(hwnd, unused):
             proc = wt.DWORD()
@@ -48,10 +56,13 @@ def run(exe, folder):
             rect = wt.RECT()
             assert user.GetMonitorInfoW(user.MonitorFromWindow(hwnd, 2), ct.byref(mon))
             assert user.GetWindowRect(hwnd, ct.byref(rect))
-            print("screen", coords(mon.screen), "work", coords(mon.work), "maximized", coords(rect))
+            client = client_bounds(hwnd)
+            print("screen", coords(mon.screen), "work", coords(mon.work), "maximized", coords(rect), "client", client)
             assert coords(rect) == coords(mon.work), "Maximized bounds differ from work area"
+            assert client == coords(mon.work), "Invisible resize frame leaves desktop exposed"
         assert app.wait(timeout=7) == 0
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
-        run(sys.argv[1], folder)
+        for layout in ([], ["--top-layout"]):
+            run(sys.argv[1], folder, layout)

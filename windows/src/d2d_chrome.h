@@ -65,7 +65,6 @@ struct HitRect {
 struct TabView {
     int id = 0;
     std::wstring title;
-    std::wstring url;
     std::wstring host;
     std::wstring groupId;
     bool isPrivate = false;
@@ -200,6 +199,8 @@ struct ChromeState {
     int suggestionSelected = 0;
     std::vector<SuggestionView> suggestions;
     std::vector<TabView> tabs;
+    uint64_t tabRevision = 0;
+    bool anyTabLoading = false;
     std::vector<GroupView> groups;
     std::vector<SpaceView> spaces;
     std::vector<ProfileView> profiles;
@@ -249,8 +250,9 @@ struct LayoutMetrics {
 
 class Renderer {
 public:
-    bool init(HWND hwnd) {
-        hwnd_ = hwnd;
+    void attach(HWND hwnd) { hwnd_ = hwnd; }
+
+    bool ensureFactories() {
         if (!d2dFactory_) {
             if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2dFactory_.GetAddressOf())))
                 return false;
@@ -262,7 +264,7 @@ public:
             ensureFonts();
         }
         ensureGeometries();
-        return ensureTarget();
+        return true;
     }
 
     void resize(UINT w, UINT h) {
@@ -289,6 +291,7 @@ public:
     bool ensureTarget() {
         if (!hwnd_ || IsIconic(hwnd_)) return false;
         if (target_) return true;
+        if (!ensureFactories()) return false;
         RECT rc{};
         if (!GetClientRect(hwnd_, &rc) || rc.right <= 0 || rc.bottom <= 0) return false;
         D2D1_SIZE_U sz = D2D1::SizeU((UINT32)rc.right, (UINT32)rc.bottom);
@@ -611,18 +614,11 @@ public:
             }
         }
         const float step = rowH + search_ui::kRowGap;
-        std::vector<SidebarEntry> entries = buildSidebarEntries(st);
-        float y = 0.0f;
-        float targetTop = -1.0f, targetBottom = -1.0f;
-        for (const auto& e : entries) {
-            float eh = e.isGroup ? (search_ui::kGroupHeaderHeight + 2.0f) : step;
-            if (!e.isGroup && e.tabIdx == tabIndex) {
-                targetTop = y;
-                targetBottom = y + rowH;
-            }
-            y += eh;
-        }
-        const float totalH = y + step + 6.0f;
+        const auto& rows = sidebarRows(st, step);
+        const auto row = rows.tabRows[tabIndex];
+        const float targetTop = row < 0 ? -1.0f : rows.offsets[row];
+        const float targetBottom = targetTop + rowH;
+        const float totalH = rows.offsets.back() + step + 4.0f;
         st.maxScrollY = (int)(std::max)(0.0f, totalH - viewH);
         if (targetTop >= 0.0f) {
             constexpr float kPad = 8.0f;
@@ -724,7 +720,10 @@ public:
         }
 
         HRESULT hr = target_->EndDraw();
-        if (hr == D2DERR_RECREATE_TARGET) discardTarget();
+        if (hr == D2DERR_RECREATE_TARGET) {
+            discardTarget();
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
     }
 
 private:
@@ -740,6 +739,17 @@ private:
         bool groupLast = false;
     };
 
+    struct RowCache {
+        uint64_t revision = 0;
+        float step = 0;
+        int active = -1;
+        int normalCount = 0;
+        std::vector<SidebarEntry> entries;
+        std::vector<float> offsets;
+        std::vector<int> pins;
+        std::vector<int> tabRows;
+    };
+    mutable RowCache rows_;
     HWND hwnd_ = nullptr;
     ComPtr<ID2D1Factory> d2dFactory_;
     ComPtr<IDWriteFactory> dwriteFactory_;
@@ -811,9 +821,7 @@ private:
     }
 
     static bool hasContinuousAnimation(const ChromeState& st) noexcept {
-        if (st.activeLoading || st.downloads.activeCount > 0) return true;
-        for (const auto& t : st.tabs) if (t.loading) return true;
-        return false;
+        return st.activeLoading || st.downloads.activeCount > 0 || st.anyTabLoading;
     }
 
     void syncInstant(const search::Preferences& prefs, const ChromeState& st) {
@@ -1313,6 +1321,34 @@ private:
         return out;
     }
 
+    // Reuse the same row order and prefix offsets for selection, scrolling
+    // and hit testing. Animation frames do not change the tab model.
+    const RowCache& sidebarRows(const ChromeState& st, float step) const {
+        if (rows_.revision == st.tabRevision && rows_.step == step) return rows_;
+        rows_.revision = st.tabRevision;
+        rows_.step = step;
+        rows_.active = -1;
+        rows_.normalCount = 0;
+        rows_.entries = buildSidebarEntries(st);
+        rows_.pins.clear();
+        for (size_t i = 0; i < st.tabs.size(); ++i)
+            if (st.tabs[i].pinned) rows_.pins.push_back((int)i);
+        rows_.offsets.clear();
+        rows_.offsets.push_back(0);
+        rows_.tabRows.assign(st.tabs.size(), -1);
+        for (size_t i = 0; i < rows_.entries.size(); ++i) {
+            const auto& e = rows_.entries[i];
+            if (!e.isGroup) {
+                ++rows_.normalCount;
+                rows_.tabRows[e.tabIdx] = (int)i;
+                if (st.tabs[e.tabIdx].active) rows_.active = (int)i;
+            }
+            const float height = e.isGroup ? search_ui::kGroupHeaderHeight + 2.0f : step;
+            rows_.offsets.push_back(rows_.offsets.back() + height);
+        }
+        return rows_;
+    }
+
     void drawSidebar(const search_ui::Theme& th, const search::Preferences& prefs, ChromeState& st) {
         const auto sr = layout_.sideRect;
         if (sr.right - sr.left < 24.0f) return; // mid-fold tail
@@ -1422,9 +1458,9 @@ private:
         }
 
         // Pinned squares grid (up to 4 cols, 2 cols when narrow icon-strip)
-        std::vector<int> pinnedIdx;
-        for (size_t i = 0; i < st.tabs.size(); ++i)
-            if (st.tabs[i].pinned) pinnedIdx.push_back((int)i);
+        const float rowStep = rowH + search_ui::kRowGap;
+        const auto& rows = sidebarRows(st, rowStep);
+        const auto& pinnedIdx = rows.pins;
 
         if (!pinnedIdx.empty()) {
             const float pinGap = search_ui::kPinGap;
@@ -1454,8 +1490,8 @@ private:
                 }
                 registerTooltip(st, HitKind::PinTab, ti, pr, t.title.empty() ? t.host.c_str() : t.title.c_str());
             }
-            int rows = (int)((pinnedIdx.size() + cols - 1) / cols);
-            y += rows * (pinH + pinGap) + 8.0f;
+            const int pinRows = (int)((pinnedIdx.size() + cols - 1) / cols);
+            y += pinRows * (pinH + pinGap) + 8.0f;
             line(sr.left + pad + 2, y - 4.0f, sr.right - pad - 2, y - 4.0f, th.hairline, 1.0f);
             y += 4.0f;
         }
@@ -1464,31 +1500,20 @@ private:
         const float toastH = toastAlpha_ > 0.01f ? 22.0f : 0.0f;
         const float footTop = sr.bottom - search_ui::kFootHeight - toastH;
         layout_.tabScrollRect = D2D1::RectF(sr.left, y, sr.right, (std::max)(y + 1.0f, footTop));
-        const float rowStep = rowH + search_ui::kRowGap;
-
-        const std::vector<SidebarEntry> entries = buildSidebarEntries(st);
-        float totalH = 4.0f;
-        for (const auto& e : entries)
-            totalH += e.isGroup ? (search_ui::kGroupHeaderHeight + 2.0f) : rowStep;
-        totalH += rowStep; // "+ New tab" row
+        const auto& entries = rows.entries;
+        const float totalH = 4.0f + rows.offsets.back() + rowStep;
 
         const float viewH = layout_.tabScrollRect.bottom - layout_.tabScrollRect.top;
         st.maxScrollY = (int)(std::max)(0.0f, totalH - viewH);
         st.scrollY = std::clamp(st.scrollY, 0, st.maxScrollY);
 
         // Compute active tab target Y for smooth pill slide
-        bool activeFound = false;
-        float probeY = y - (float)st.scrollY;
-        for (const auto& e : entries) {
-            float eh = e.isGroup ? (search_ui::kGroupHeaderHeight + 2.0f) : rowStep;
-            if (!e.isGroup && st.tabs[e.tabIdx].active) {
-                activePillTargetY_ = probeY;
-                activePillTargetX_ = sr.left + pad + (e.inGroup ? 8.0f : 0.0f);
-                activePillTargetW_ = (sr.right - pad) - activePillTargetX_;
-                activeFound = true;
-                break;
-            }
-            probeY += eh;
+        const bool activeFound = rows.active >= 0;
+        if (activeFound) {
+            const auto& e = entries[rows.active];
+            activePillTargetY_ = y - (float)st.scrollY + rows.offsets[rows.active];
+            activePillTargetX_ = sr.left + pad + (e.inGroup ? 8.0f : 0.0f);
+            activePillTargetW_ = (sr.right - pad) - activePillTargetX_;
         }
         if (activeFound && (!activePillInit_ || !lastSideMode_ || lastTabCount_ != (int)st.tabs.size() ||
                             lastScrollY_ != st.scrollY ||
@@ -1517,8 +1542,11 @@ private:
         }
 
         const float scrollbarPad = st.maxScrollY > 0 ? 7.0f : 0.0f;
-        float ry = y - (float)st.scrollY;
-        for (const auto& e : entries) {
+        auto first = std::lower_bound(rows.offsets.begin() + 1, rows.offsets.end(), (float)st.scrollY - 2.0f);
+        const size_t start = static_cast<size_t>(first - rows.offsets.begin() - 1);
+        float ry = y - (float)st.scrollY + rows.offsets[start];
+        for (size_t row = start; row < entries.size() && ry <= footTop + 2.0f; ++row) {
+            const auto& e = entries[row];
             if (e.isGroup) {
                 const float gh = search_ui::kGroupHeaderHeight;
                 if (ry + gh >= y - 2.0f && ry <= footTop + 2.0f) {
@@ -1618,6 +1646,7 @@ private:
             ry += rowStep;
         }
 
+        ry = y - (float)st.scrollY + rows.offsets.back();
         // "+ New tab" row right under loose tabs
         D2D1_RECT_F nr = D2D1::RectF(sr.left + pad, ry, sr.right - pad - scrollbarPad, ry + rowH);
         if (nr.bottom >= y && nr.top <= footTop) {
@@ -1799,23 +1828,20 @@ private:
         // Horizontal tabs with pins + colored group headers/underlines
         float avail = rx - x;
         if (avail < 40.0f) return;
-        std::vector<SidebarEntry> entries = buildSidebarEntries(st);
+        const float rowH = prefs.sidebarRoomy ? search_ui::kRowHeightRoomy : search_ui::kRowHeight;
+        const auto& rows = sidebarRows(st, rowH + search_ui::kRowGap);
+        const auto& entries = rows.entries;
 
         // Count compact pinned squares + group chips + normal tabs
-        float pinnedW = 0.0f;
-        int normalCount = 0;
-        for (const auto& t : st.tabs) if (t.pinned) pinnedW += 30.0f;
-        float groupChipW = 0.0f;
-        for (const auto& e : entries) {
-            if (e.isGroup) groupChipW += 54.0f;
-            else ++normalCount;
-        }
+        const float pinnedW = (float)rows.pins.size() * 30.0f;
+        const int normalCount = rows.normalCount;
+        const float groupChipW = ((int)entries.size() - normalCount) * 54.0f;
         float tabW = normalCount > 0 ? std::clamp((avail - 32.0f - pinnedW - groupChipW) / normalCount - 2.0f, 44.0f, 184.0f) : 120.0f;
 
         // Pinned icon chips first
-        for (size_t i = 0; i < st.tabs.size() && x + 28.0f <= rx; ++i) {
+        for (int i : rows.pins) {
+            if (x + 28.0f > rx) break;
             const auto& t = st.tabs[i];
-            if (!t.pinned) continue;
             D2D1_RECT_F pr = D2D1::RectF(x, cy - 13.0f, x + 26.0f, cy + 13.0f);
             hits_.push_back({HitKind::PinTab, pr, (int)i, {}});
             fillRound(pr, 6.0f, t.active ? th.pinLive : (isHover(st, HitKind::PinTab, (int)i) ? th.wash : th.tile));

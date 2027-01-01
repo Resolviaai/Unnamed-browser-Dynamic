@@ -1,4 +1,35 @@
-# Unnamed browser(Dynamic) · 31 December 2026
+# Unnamed browser(Dynamic) · 1 January 2027
+
+## Latest local checkpoint · Windows frame, Settings, permissions and rendering
+
+Start in `C:\CODE\Dynamic`. The starting revision was `2599f1d`. The older notes below describe earlier snapshots. Use the current Git state and this section for the Windows build. No remote publication or repository visibility change was made here.
+
+- The installed production build is `windows/build/Search.exe`. The taskbar shortcut points here. The same release is saved as `Search-release-20270101.exe` with SHA-256 `7DAD4C0DE1D17F6926B183E436820C6B8F9CC41A3BB2F84472D2F12F51BD374D`. The verified previous build is `Search.before-20270101-frame.exe` in that directory. These are local, ignored binaries. Preserve them. The release build excludes benchmark switches.
+- The reported gap reproduced with the old executable. The outer window occupied the full 1920 × 1020 work area, but the client rectangle was (8, 8, 1912, 1012). In `windows/src/main.cpp`, WM_NCCALCSIZE now skips the extra resize inset while maximized or fullscreen. WM_GETMINMAXINFO still uses the monitor work area outside fullscreen. Restored windows retain resize borders. The updated test measures both client and outer rectangles. Both were (0, 0, 1920, 1020) on a 1920 × 1080 display after maximize, restore and maximize again, in both tab layouts. The optional rounded page card is an independent appearance preference.
+- The first screenshot matched an older generated Settings file. The starting revision already had magnifier padding and opt-in MV3 support. Internal URLs now use a fresh per-process version, independent of the CSP nonce. The test now loads the actual compiled `search://settings/extensions` page as well as a fixture. Test-generated files stay under disposable output directories. Minimum icon gap measured 9.8 CSS pixels across 30 page/theme combinations. To load a trusted unpacked Manifest V3 extension, enable support in Settings → Extensions, reopen Search and select the manifest. This checkpoint adds cancellation and global opt-out after restart. No extension was installed in the user's profile. Chrome Web Store installation and native extension toolbar popups remain unsupported.
+- Permissions v2 uses the exact requesting HTTP(S) origin, including effective port and subdomain. Old host-only allows require fresh consent. Legacy blocks apply to the exact HTTPS host. HTTP upgrade exceptions remain host based. Private decisions are per request. The application asks WebView2 to avoid independent persistence on new requests. Pre-existing WebView2 grants were not erased. Popup rules use the originating frame. External destinations from Settings open in a web tab with Shield filters attached.
+- Direct2D resources initialize on first paint. Hover and animation frames reuse the tab model, pinned indices and row offsets. Structural changes still rebuild the model. Use `MarkChromeDirty()` for new paint-only model changes or `SyncChromeAndLayout()` for layout changes. The lifecycle sweep reads private commit only when one reported frame matches a known main frame. Shared and unknown samples remain zero. Failed suspension retries back off for two minutes. The browser preserves page state by suspending instead of discarding. Form edits and live screen sharing still lack dedicated signals.
+
+### Reproduce from the repository root in PowerShell
+
+Use MSVC x64, Python and the pinned WebView2 SDK `1.0.4443.33` under `windows/.sdk`. Build to alternate names when verifying a change. Run each command sequentially because the build script shares temporary compiler files.
+
+```powershell
+& .\windows\build.ps1 -AllTests
+& .\windows\build.ps1 -ExtensionSmoke
+& .\windows\build.ps1 -Bench -OutputName Search-check.exe
+$bench = (Resolve-Path .\windows\build\Search-check.exe).Path
+python windows/tests/check_window.py $bench
+python windows/tests/check_settings.py $bench
+python windows/tests/check_renderer.py $bench
+& .\windows\build.ps1 -Prod -OutputName Search-candidate.exe
+```
+
+Windows checks passed in this session. Core 2,885, data and profiles 314, privacy and security 282, downloads and lifecycle 129, extensions 154, total 3,764. The WebView2 extension smoke test installed, disabled, enabled and removed a synthetic extension and checked separate Settings and private profiles. The renderer test measured 19,304,448 bytes for the normal test renderer and 19,636,224 bytes for the private test renderer. Neither enabled autosave. Tests used isolated profiles. The production executable was compiled and hash checked. It was not opened against the user's personal profile.
+
+The short alternating comparison in `windows/build/frame-compare.json` used the baseline and an intermediate rendering build before the final telemetry change. Median blank window time was 134.32 → 122.39 ms (five runs each). Time after window creation for 400 unloaded tabs was 0.99 → 0.71 ms. Normal local navigation completion was 614.56 → 595.49 ms (three runs), private was 577.22 → 636.71 ms (two runs). These small samples do not establish a general speedup. Repeat with `python windows/tools/measure.py windows/build/Search-baseline-2599f1d.exe $bench --runs 20 --output windows/build/recheck.json` when the local baseline exists.
+
+Next checks include multiple monitors and DPI changes, grouped tab scrolling, real permissions after reset on existing WebView2 profiles, shared renderers, active captures and crash recovery. No 100× performance, zero-leak or complete security claim. Linux source was unchanged. Its portable policy suite passed 84/84 under MSVC. WSL lacked pkg-config, so GTK/WebKit runtime verification remains outstanding. Use `linux/README.md` on a configured Linux machine.
 
 ## Start here
 

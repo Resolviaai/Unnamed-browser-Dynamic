@@ -4,6 +4,8 @@
 #pragma once
 #include "search_prefs.h"
 #include <shlobj_core.h>
+#include <ws2tcpip.h>
+#pragma comment(lib, "ws2_32.lib")
 #include <algorithm>
 #include <ctime>
 #include <filesystem>
@@ -48,6 +50,52 @@ struct SitePermissionRecord {
 
 namespace perm_detail {
 
+// WebView2 supplies a serialized HTTP(S) origin. Only the manual Settings
+// editor accepts a bare host, as shorthand for HTTPS on its default port.
+inline std::wstring NormalizeOrigin(std::wstring_view url, bool allowBareHost = false) {
+    bool tls = true;
+    if (StartsWithIgnoreCaseAscii(url, L"https://")) url.remove_prefix(8);
+    else if (StartsWithIgnoreCaseAscii(url, L"http://")) { tls = false; url.remove_prefix(7); }
+    else if (!allowBareHost || url.find_first_of(L"/?#") != url.npos) return {};
+    auto authority = url.substr(0, url.find_first_of(L"/?#"));
+    if (authority.empty() || authority.size() > 270) return {};
+    std::wstring origin = tls ? L"https://" : L"http://";
+    if (authority.front() == L'[') {
+        const auto close = authority.find(L']');
+        if (close == authority.npos || authority.find(L'\0') != authority.npos) return {};
+        IN6_ADDR addr{};
+        wchar_t text[INET6_ADDRSTRLEN]{};
+        if (InetPtonW(AF_INET6, std::wstring(authority.substr(1, close - 1)).c_str(), &addr) != 1 ||
+            !InetNtopW(AF_INET6, &addr, text, INET6_ADDRSTRLEN)) return {};
+        origin += L"["; origin += text; origin += L"]";
+        authority.remove_prefix(close + 1);
+    } else {
+        const auto host = authority.substr(0, authority.find(L':'));
+        if (host.empty() || host.size() > 254 || host.front() == L'.' || host.find(L"..") != host.npos) return {};
+        // Accept canonical ASCII (including punycode). Keep www and final dots.
+        for (wchar_t c : host) {
+            if (c >= L'A' && c <= L'Z') c += L'a' - L'A';
+            if (!(c >= L'a' && c <= L'z') && !(c >= L'0' && c <= L'9') &&
+                c != L'.' && c != L'-' && c != L'_') return {};
+            origin += c;
+        }
+        authority.remove_prefix(host.size());
+    }
+    if (!authority.empty()) {
+        if (authority.front() != L':' || authority.size() == 1) return {};
+        unsigned port = 0;
+        for (auto c : authority.substr(1)) {
+            if (c < L'0' || c > L'9') return {};
+            port = port * 10 + (c - L'0');
+            if (port > 65535) return {};
+        }
+        if (!port) return {};
+        if (port != (tls ? 443u : 80u)) origin += L":" + std::to_wstring(port);
+    }
+    return origin;
+}
+
+// Only HTTPS-first exceptions use host-wide matching.
 inline std::wstring NormalizeHost(std::wstring_view urlOrHost) {
     while (!urlOrHost.empty() && (urlOrHost.front() == L' ' || urlOrHost.front() == L'\t'))
         urlOrHost.remove_prefix(1);
@@ -178,7 +226,6 @@ inline std::optional<PermissionKind> PermissionKindFromWebView2Int(int rawKind) 
     case 6:  return PermissionKind::ClipboardRead;
     case 9:  return PermissionKind::Autoplay;
     case 11: return PermissionKind::Midi;
-    case 12: return PermissionKind::Popups;
     default: return std::nullopt;
     }
 }
@@ -192,7 +239,6 @@ inline constexpr int PermissionKindToWebView2Int(PermissionKind kind) noexcept {
     case PermissionKind::ClipboardRead: return 6;
     case PermissionKind::Autoplay:      return 9;
     case PermissionKind::Midi:          return 11;
-    case PermissionKind::Popups:        return 12;
     default:                            return 0; // UNKNOWN_PERMISSION (non-PermissionRequested policy)
     }
 }
@@ -228,7 +274,7 @@ public:
 
     PermissionDecision get(std::wstring_view hostOrUrl, PermissionKind kind,
                            PermissionDecision defaultVal = PermissionDecision::Ask) const {
-        std::wstring host = perm_detail::NormalizeHost(hostOrUrl);
+        std::wstring host = perm_detail::NormalizeOrigin(hostOrUrl);
         if (host.empty()) return defaultVal;
         std::shared_lock lock(mtx_);
         auto hit = entries_.find(host);
@@ -237,16 +283,17 @@ public:
         return kit == hit->second.end() ? defaultVal : kit->second.decision;
     }
 
-    void set(std::wstring_view hostOrUrl, PermissionKind kind, PermissionDecision decision) {
-        std::wstring host = perm_detail::NormalizeHost(hostOrUrl);
-        if (host.empty()) return;
+    bool set(std::wstring_view hostOrUrl, PermissionKind kind, PermissionDecision decision) {
+        std::wstring host = perm_detail::NormalizeOrigin(hostOrUrl);
+        if (host.empty()) return false;
         std::unique_lock lock(mtx_);
         entries_[host][kind] = Entry{decision, perm_detail::NowEpochSeconds()};
+        return true;
     }
 
     // Removes an explicit override so future get() calls fall back to defaultVal.
     bool reset(std::wstring_view hostOrUrl, PermissionKind kind) {
-        std::wstring host = perm_detail::NormalizeHost(hostOrUrl);
+        std::wstring host = perm_detail::NormalizeOrigin(hostOrUrl);
         if (host.empty()) return false;
         std::unique_lock lock(mtx_);
         auto hit = entries_.find(host);
@@ -257,12 +304,10 @@ public:
     }
 
     bool removeHost(std::wstring_view hostOrUrl) {
-        std::wstring host = perm_detail::NormalizeHost(hostOrUrl);
-        if (host.empty()) return false;
+        const auto origin = perm_detail::NormalizeOrigin(hostOrUrl);
         std::unique_lock lock(mtx_);
-        bool removed = entries_.erase(host) > 0;
-        removed = (httpAllowedHosts_.erase(host) > 0) || removed;
-        return removed;
+        if (!origin.empty()) return entries_.erase(origin) > 0;
+        return httpAllowedHosts_.erase(perm_detail::NormalizeHost(hostOrUrl)) > 0;
     }
 
     std::vector<SitePermissionRecord> listAll() const {
@@ -277,7 +322,7 @@ public:
     }
 
     std::vector<SitePermissionRecord> listForHost(std::wstring_view hostOrUrl) const {
-        std::wstring host = perm_detail::NormalizeHost(hostOrUrl);
+        std::wstring host = perm_detail::NormalizeOrigin(hostOrUrl);
         std::vector<SitePermissionRecord> out;
         if (host.empty()) return out;
         std::shared_lock lock(mtx_);
@@ -336,7 +381,7 @@ public:
     Json toJson() const {
         std::shared_lock lock(mtx_);
         Json root = Json::makeObj();
-        root.obj["version"] = Json::makeNum(1);
+        root.obj["version"] = Json::makeNum(2);
 
         Json sites = Json::makeObj();
         for (const auto& [host, kinds] : entries_) {
@@ -361,11 +406,13 @@ public:
         if (root.type != Json::Obj) return false;
         std::map<std::wstring, std::map<PermissionKind, Entry>> parsedEntries;
         std::set<std::wstring> parsedHttp;
+        const bool legacy = root.getNum("version", 1) == 1;
+        if (!legacy && root.getNum("version", 1) != 2) return false;
 
         if (const Json* sites = root.get("sites"); sites && sites->type == Json::Obj) {
             for (const auto& [rawHost, kinds] : sites->obj) {
                 if (kinds.type != Json::Obj) continue;
-                std::wstring host = perm_detail::NormalizeHost(Utf8ToWide(rawHost));
+                std::wstring host = perm_detail::NormalizeOrigin(Utf8ToWide(rawHost), legacy);
                 if (host.empty()) continue;
                 for (const auto& [kStr, val] : kinds.obj) {
                     auto kind = ParsePermissionKindKey(kStr);
@@ -380,7 +427,9 @@ public:
                     } else {
                         continue;
                     }
-                    parsedEntries[host][*kind] = Entry{dec, ts};
+                    // Old host keys lost scheme, port and www. Never infer a grant.
+                    if (!legacy || dec == PermissionDecision::Deny)
+                        parsedEntries[host][*kind] = Entry{dec, ts};
                 }
             }
         }

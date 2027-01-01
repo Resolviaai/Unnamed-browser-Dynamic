@@ -601,17 +601,17 @@ function go(route, page) {
     + std::string(R"SHTML(    case 'permissions': {
       const perms = STATE.permissions || [];
       const httpEx = STATE.httpExceptions || [];
-      return `<div class="page-title">Site Permissions</div><div class="page-sub">Per-site Camera, Mic, Location, Notifications, Clipboard, Autoplay, Popups, Third-party cookies, and Shield rules.</div>
+      return `<div class="page-title">Site Permissions</div><div class="page-sub">Rules apply to the exact address, including protocol and port. A bare host uses HTTPS. Private tabs do not save decisions.</div>
         <div class="card">
           <div class="grid-add" style="grid-template-columns:1.2fr 1fr .8fr auto">
-            <input id="permHost" type="text" placeholder="Host (e.g. meet.example.com)">
+            <input id="permHost" type="text" aria-label="Site address" placeholder="https://example.com:8443">
             <select id="permKind">${PERM_KINDS.map(([k,l])=>`<option value="${esc(k)}">${esc(l)}</option>`).join('')}</select>
             <select id="permDecision"><option value="allow">Allow</option><option value="deny">Block</option><option value="ask">Ask</option></select>
             <button class="btn btn-primary" data-action="addPermission">Set</button>
           </div>
           ${perms.length === 0 ? `<div class="empty">No site overrides yet. Decisions you make at prompts appear here.</div>` :
             perms.map(p => `<div class="row">
-              <div class="row-info"><div class="row-title">${esc(p.host)}</div><div class="row-desc">${esc(p.kindLabel || p.kind)}</div></div>
+              <div class="row-info"><div class="row-title">${esc(p.host)}</div><div class="row-desc">${esc(p.label || p.kind)}</div></div>
               <div class="row-ctrl">
                 <select data-change="setPerm" data-host="${esc(p.host)}" data-kind="${esc(p.kind)}">
                   <option value="ask" ${p.decision==='ask'?'selected':''}>Ask</option>
@@ -622,23 +622,25 @@ function go(route, page) {
               </div>
             </div>`).join('')}
         </div>
-        ${httpEx.length ? `<div class="group-label">Legacy HTTP exceptions, ignored (${httpEx.length})</div><div class="card">${httpEx.map(h=>`<div class="row"><div class="row-info"><div class="row-title">${esc(h)}</div><div class="row-desc">Plain HTTP allowed</div></div><button class="btn btn-sm btn-danger" data-action="send" data-rpc="removeHttpException" data-host="${esc(h)}">Remove</button></div>`).join('')}</div>`:''}
+        ${httpEx.length ? `<div class="group-label">HTTP exceptions (${httpEx.length})</div><div class="card">${httpEx.map(h=>`<div class="row"><div class="row-info"><div class="row-title">${esc(h)}</div><div class="row-desc">Plain HTTP allowed</div></div><button class="btn btn-sm btn-danger" data-action="send" data-rpc="removeHttpException" data-host="${esc(h)}">Remove</button></div>`).join('')}</div>`:''}
         <div class="list-toolbar" style="margin-top:14px">
           <button class="btn btn-danger" data-action="confirmClearPerms">${STATE.confirmKey==='clearPerms'?'Confirm Reset All Permissions':'Reset All Permissions'}</button>
         </div>`;
     }
 
     case 'extensions': {
-      const active = STATE.extensionActive, pending = STATE.extensionRequested && !active;
+      const active = STATE.extensionActive, requested = STATE.extensionRequested;
+      const pending = requested && !active, turningOff = active && !requested;
       const installed = STATE.extensions || [];
       return `<div class="page-title">Extensions</div>
         <div class="page-sub">Unpacked Manifest V3 extensions for this profile. Private browsing and Settings are isolated. Some Chrome APIs and toolbar popups are unavailable.</div>
         <div class="card">
           <div class="row">
             <div class="row-info"><div class="row-title">WebView2 extensions</div>
-              <div class="row-desc">${pending ? 'Restart Search to enable support. If this message persists, check your WebView2 runtime.' : active ? 'Select manifest.json in a trusted local folder. Keep that folder in place.' : 'Off by default. Enabling support requires a restart.'}</div>
+              <div class="row-desc">${turningOff ? 'Restart Search to turn off extensions for all profiles.' : pending ? 'Close Search and reopen it to finish enabling extensions.' : active ? 'Select manifest.json in a trusted local folder. Keep that folder in place.' : 'Off by default. Enabling support requires a restart.'}</div>
             </div>
-            ${pending ? '<span class="badge">Restart required</span>' : `<button class="btn" data-action="send" data-rpc="loadExtension">${active ? 'Load unpacked…' : 'Enable extensions'}</button>`}
+            ${pending ? '<span class="badge">Restart required</span>' : `<button class="btn" data-action="send" data-rpc="loadExtension">${turningOff ? 'Keep enabled' : active ? 'Load unpacked…' : 'Enable extensions'}</button>`}
+            ${requested ? '<button class="btn btn-sm" data-action="send" data-rpc="disableExtensionSupport">' + (pending ? 'Cancel' : 'Turn off support') + '</button>' : ''}
           </div>
         </div>
         ${active ? `<div class="group-label">Current profile</div><div class="card">

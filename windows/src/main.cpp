@@ -291,7 +291,8 @@ static std::vector<search::DownloadEntry> g_fallbackDownloads;
 static int64_t g_nextFallbackDownloadId = kFallbackDownloadIdBase;
 static std::vector<search::ArchiveEntry> g_archive;
 
-static bool g_internalHtmlReady = false;
+// Cache one document per process, never reuse a previous build's URL.
+static std::wstring g_internalPageVersion;
 static std::wstring g_customFiltersCache;
 
 // Single-instance pipe
@@ -306,11 +307,16 @@ struct PendingPermission {
     search::PermissionKind kind = search::PermissionKind::Notifications;
     ComPtr<ICoreWebView2PermissionRequestedEventArgs> args;
     ComPtr<ICoreWebView2Deferral> deferral;
-    bool isPopup = false;
-    ComPtr<ICoreWebView2NewWindowRequestedEventArgs> popupArgs;
-    ComPtr<ICoreWebView2Deferral> popupDeferral;
 };
 static std::optional<PendingPermission> g_pendingPerm;
+
+static void CancelPermissionPrompt() {
+    if (!g_pendingPerm) return;
+    auto pending = std::move(*g_pendingPerm);
+    g_pendingPerm.reset();
+    pending.args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
+    pending.deferral->Complete();
+}
 
 // Quick Switcher targets aligned 1:1 with g_chrome.quickItems
 struct QuickTarget {
@@ -341,6 +347,7 @@ struct Tab {
     bool memoryLow = false;
     bool suspendPending = false;
     bool cancelSuspend = false;
+    uint64_t retrySuspendAt = 0;
     uint64_t viewGeneration = 0;
     unsigned webDownloads = 0;
     std::optional<bool> visible;
@@ -352,7 +359,15 @@ struct Tab {
     bool unresponsive = false;
     bool readerActive = false;
     bool isPdf = false;
-    bool webResFilterAdded = false;
+    // Reuse the parsed host across resource requests and chrome updates.
+    std::wstring cachedUrl, cachedHost;
+    const std::wstring& pageHost() {
+        if (cachedUrl != url) {
+            cachedUrl = url;
+            cachedHost = search::HostOfUrl(url);
+        }
+        return cachedHost;
+    }
     bool findEventsHooked = false;
     int findMatchIndex = 0;
     int findMatchCount = 0;
@@ -456,11 +471,13 @@ static ULONGLONG g_benchDeadlineTick = 0;
 static void EnsureEnvironment();
 static void RestoreSessionIfEnabled();
 static void UpdateLifecycleSweepTimer();
+static void SampleRendererMemory();
 static void RestoreTabMemory(Tab* t);
 static void EnsureTabWebView(Tab* t);
 static bool ApplyWebViewSettings(Tab* t);
 static void SyncChromeAndLayout();
 static void RebuildChromeState();
+static void MarkChromeDirty();
 static void KickAnimation();
 static void SelectTab(int idx);
 static void SwitchToSpace(const std::wstring& spaceId, bool force = false);
@@ -534,6 +551,7 @@ static void SaveBookmarks() {
     if (g_bench) return;
     g_profilePaths.ensureDirectories();
     g_bookmarks.save(g_profilePaths.bookmarksFile());
+    MarkChromeDirty();
 }
 static void SaveHistoryAsync(bool immediate = false) {
     if (g_bench) return;
@@ -657,8 +675,8 @@ static void LoadActiveProfileStores() {
 
 static void RefreshExtensionsFlag() {
     if (g_bench) { g_extensionsEnabled = false; return; }
-    std::error_code ec;
-    g_extensionsEnabled = fs::is_regular_file(g_dataDir / L"extensions.enabled", ec);
+    std::string enabled;
+    g_extensionsEnabled = search::ReadFileAll(g_dataDir / L"extensions.enabled", enabled) && enabled == "1";
 }
 
 // ------------------------------------------------------------------ Theme & window placement
@@ -1399,7 +1417,16 @@ static void RebuildQuickItems() {
         g_chrome.quickSelected = (std::max)(0, (int)g_chrome.quickItems.size() - 1);
 }
 
+// SyncChromeAndLayout refreshes snapshots on structural changes. Paint-only
+// events (hover, scrolling and animations) reuse them until a model event.
+static bool g_chromeDirty = true;
+static void MarkChromeDirty() {
+    g_chromeDirty = true;
+    if (g_hwnd && !g_closing) InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
 static void RebuildChromeState() {
+    g_chromeDirty = false;
     auto* at = ActiveTab();
     g_chrome.fullscreen = g_fullscreen;
     g_chrome.windowZoomed = g_hwnd ? (IsZoomed(g_hwnd) != FALSE) : false;
@@ -1463,6 +1490,8 @@ static void RebuildChromeState() {
     }
 
     // Visible tabs (space-filtered, respects group collapsed state unless active)
+    ++g_chrome.tabRevision;
+    g_chrome.anyTabLoading = false;
     g_chrome.tabs.clear();
     for (int i = 0; i < (int)g_tabs.size(); ++i) {
         const auto& t = g_tabs[i];
@@ -1470,8 +1499,9 @@ static void RebuildChromeState() {
         if (!t->groupId.empty() && i != g_active && t->id != g_splitTabId) {
             if (auto* grp = g_tabGroups.findById(t->groupId); grp && grp->collapsed) continue;
         }
+        g_chrome.anyTabLoading |= t->loading;
         g_chrome.tabs.push_back({
-            t->id, t->title, t->url, search::HostOfUrl(t->url), t->groupId,
+            t->id, t->title, t->pageHost(), t->groupId,
             t->isPrivate, t->pinned, t->loading, i == g_active,
             t->id == g_splitTabId, t->asleep || t->discarded, t->playingAudio,
             t->muted, t->crashed, t->isPdf,
@@ -1532,7 +1562,8 @@ static void RebuildChromeState() {
         g_chrome.permPrompt.permissionLabel = search::PermissionKindLabel(g_pendingPerm->kind);
     }
 
-    g_chrome.barBookmarks = g_bookmarks.items;
+    if (g_prefs.bookmarksBar) g_chrome.barBookmarks = g_bookmarks.items;
+    else g_chrome.barBookmarks.clear();
 
     Tab* sec = g_splitTabId >= 0 ? FindTab(g_splitTabId) : nullptr;
     g_chrome.splitActive = (sec != nullptr && sec != at);
@@ -1721,7 +1752,7 @@ static void ExecuteSuggestion(int index) {
 
 // ------------------------------------------------------------------ Internal HTML setup
 static bool EnsureInternalHostFiles() {
-    if (g_internalHtmlReady) return true;
+    if (!g_internalPageVersion.empty()) return true;
     fs::path dir = g_dataDir / L"internal";
     std::error_code ec;
     fs::create_directories(dir, ec);
@@ -1730,8 +1761,9 @@ static bool EnsureInternalHostFiles() {
     if (nonce.size() < 24) return false;
     for (size_t i = 0; (i = page.find("__SEARCH_NONCE__", i)) != std::string::npos; i += nonce.size())
         page.replace(i, sizeof("__SEARCH_NONCE__") - 1, nonce);
-    g_internalHtmlReady = search::WriteFileAtomic(dir / L"index.html", page);
-    return g_internalHtmlReady;
+    if (!search::WriteFileAtomic(dir / L"index.html", page)) return false;
+    g_internalPageVersion = GenerateNonce(); // independent of the CSP nonce
+    return !g_internalPageVersion.empty();
 }
 
 static void ParseInternalUrl(const std::wstring& url, std::wstring& outRoute, std::wstring& outPage) {
@@ -2325,6 +2357,7 @@ static void SwitchToProfile(const std::wstring& profileId) {
     if (g_asyncWriter) g_asyncWriter->flushNow();
     SaveSessionNow(true);
     SavePermissions();
+    CancelPermissionPrompt();
 
     for (auto& t : g_tabs) {
         if (t->popupDeferral) t->popupDeferral->Complete();
@@ -2335,7 +2368,6 @@ static void SwitchToProfile(const std::wstring& profileId) {
     g_lifecycle.clear();
     g_active = -1;
     g_splitTabId = -1;
-    g_pendingPerm.reset();
 
     g_profiles.setActive(profileId);
     g_prefs.activeProfileId = profileId;
@@ -2391,6 +2423,9 @@ static void HandleInternalMessage(Tab* t, ICoreWebView2WebMessageReceivedEventAr
         ShowExtensions(t->id);
     } else if (type == "loadExtension") {
         if (ExtensionsPage(t->id)) PostMessageW(g_hwnd, WM_APP_EXT_LOADED, t->id, 0);
+    } else if (type == "disableExtensionSupport") {
+        if (ExtensionsPage(t->id) && g_extensionsEnabled)
+            PostMessageW(g_hwnd, WM_APP_EXT_LOADED, t->id, 1);
     } else if (type == "enableExtension" || type == "disableExtension" || type == "removeExtension") {
         UpdateExtension(t->id, type, msg.getWStr("id"));
     } else if (type == "setPref") {
@@ -2437,17 +2472,8 @@ static void HandleInternalMessage(Tab* t, ICoreWebView2WebMessageReceivedEventAr
             OpenInternalPage(route, page);
             return;
         }
-        if (g_envExtensionsActive || msg.getBool("newTab", false)) CreateTab(false, norm);
-        else {
-            ClearInternalHostMapping(t);
-            t->isInternal = false;
-            t->url = norm;
-            t->isPdf = IsPdfUrl(norm);
-            if (!ApplyWebViewSettings(t)) { SetToast(L"Navigation blocked. Browser settings unavailable."); return; }
-            t->webview->Navigate(norm.c_str());
-            SyncChromeAndLayout();
-            ScheduleSessionSave();
-        }
+        // A Settings controller lacks the HTTP(S) filters installed on web tabs.
+        CreateTab(false, norm);
     } else if (type == "addBookmark") {
         std::wstring url = search::NormalizeAddress(msg.getWStr("url"), g_prefs.searchEngine, g_prefs.searchCustom, g_prefs.privacyHttpsFirst, g_permissions.listHttpAllowedHosts());
         if (g_bookmarks.add(msg.getWStr("title"), url)) {
@@ -2542,7 +2568,11 @@ static void HandleInternalMessage(Tab* t, ICoreWebView2WebMessageReceivedEventAr
         auto kindOpt = search::ParsePermissionKindKey(msg.getStr("kind"));
         if (kindOpt) {
             auto dec = search::ParsePermissionDecisionKey(msg.getStr("decision"));
-            g_permissions.set(msg.getWStr("host"), *kindOpt, dec);
+            const auto site = search::perm_detail::NormalizeOrigin(msg.getWStr("host"), true);
+            if (!g_permissions.set(site, *kindOpt, dec)) {
+                HydrateInternalTab(t, L"Enter a valid HTTP or HTTPS site address");
+                return;
+            }
             SavePermissions();
             HydrateInternalTab(t, L"Permission updated");
         }
@@ -2747,10 +2777,9 @@ static void AttachHandlers(Tab* t) {
     EventRegistrationToken token{};
 
     // Hot-path optimization (BUG-12): ONLY intercept http/https on non-internal tabs (never data:/blob:/search.internal!)
-    if (!g_bench && !t->isInternal && !t->webResFilterAdded) {
+    if (!g_bench && !t->isInternal) {
         wv->AddWebResourceRequestedFilter(L"http://*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
         wv->AddWebResourceRequestedFilter(L"https://*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
-        t->webResFilterAdded = true;
         wv->add_WebResourceRequested(Callback<ICoreWebView2WebResourceRequestedEventHandler>(
             [id](ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs* args) -> HRESULT {
                 auto* tab = FindTab(id);
@@ -2759,10 +2788,10 @@ static void AttachHandlers(Tab* t) {
                 if (FAILED(args->get_Request(&req)) || !req) return S_OK;
                 PWSTR uriRaw = nullptr;
                 if (FAILED(req->get_Uri(&uriRaw)) || !uriRaw) return S_OK;
-                std::wstring uri(uriRaw);
-                CoTaskMemFree(uriRaw);
-                std::wstring pageUrl = tab->url;
-                std::wstring pageHost = search::HostOfUrl(pageUrl);
+                const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> ownedUri(uriRaw, CoTaskMemFree);
+                const std::wstring_view uri(uriRaw);
+                const std::wstring_view pageUrl(tab->url);
+                const auto& pageHost = tab->pageHost();
 
                 ComPtr<ICoreWebView2HttpRequestHeaders> hdrs;
                 bool gotHdrs = SUCCEEDED(req->get_Headers(&hdrs)) && hdrs;
@@ -2780,6 +2809,7 @@ static void AttachHandlers(Tab* t) {
                     if (g_env && SUCCEEDED(g_env->CreateWebResourceResponse(nullptr, 403, L"Blocked", L"", &resp)) && resp) {
                         args->put_Response(resp.Get());
                         tab->blockedCount++;
+                        if (tab == ActiveTab()) g_chrome.activeBlockedCount = tab->blockedCount;
                     }
                 }
                 return S_OK;
@@ -2802,7 +2832,8 @@ static void AttachHandlers(Tab* t) {
         [id](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
             auto* tab = FindTab(id);
             if (!tab) return S_OK;
-            // User-opened links explicitly revoke the mapping before navigation.
+            if (g_pendingPerm && g_pendingPerm->tabId == id) CancelPermissionPrompt();
+            // Internal controllers are never reused for external navigation.
             if (tab->isInternal) {
                 PWSTR uri = nullptr;
                 const bool trusted = SUCCEEDED(args->get_Uri(&uri)) && uri && IsInternalDocument(uri);
@@ -2868,6 +2899,7 @@ static void AttachHandlers(Tab* t) {
 
             if (g_bench && g_navStartMs == 0) g_navStartMs = MsSinceStart();
             if (tab == ActiveTab()) { SyncChromeAndLayout(); KickAnimation(); }
+            else MarkChromeDirty();
             return S_OK;
         }).Get(), &token);
 
@@ -2896,9 +2928,11 @@ static void AttachHandlers(Tab* t) {
                 SetToast(L"Failed to load (error " + std::to_wstring((int)err) + L")");
             }
             if (tab == ActiveTab()) { SyncChromeAndLayout(); KickAnimation(); }
+            else MarkChromeDirty();
 
             if (g_bench && tab == ActiveTab() && !g_probeStarted) {
                 g_probeStarted = true;
+                if (ok && g_holdMs) SampleRendererMemory();
                 if (ok && g_benchUrl == kHelloUrl) {
                     BOOL native = FALSE; HRESULT nativeHr = WebAuthNIsUserVerifyingPlatformAuthenticatorAvailable(&native);
                     std::wstring params = LR"JSON({"expression":"(async()=>({secure:isSecureContext,webAuthn:!!window.PublicKeyCredential,platform:await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(),conditional:await PublicKeyCredential.isConditionalMediationAvailable()}))()","awaitPromise":true,"returnByValue":true})JSON";
@@ -2915,7 +2949,16 @@ static void AttachHandlers(Tab* t) {
                     return S_OK;
                 }
                 static const wchar_t* probe = LR"JS((()=>{return {origin:location.origin,ready:document.readyState,webAuthn:!!window.PublicKeyCredential,pip:!!document.pictureInPictureEnabled,layout:document.documentElement.getAttribute("data-layout-check")}})())JS";
-                tab->webview->ExecuteScript(probe, Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+                static const wchar_t* settingsProbe = LR"JS((()=>{
+                    const field=document.querySelector('#railSearch'), icon=field?.parentElement.querySelector('svg');
+                    const style=field && getComputedStyle(field);
+                    return {origin:location.origin,page:document.querySelector('.page-title')?.textContent,
+                        enable:!!document.querySelector('[data-rpc="loadExtension"]'),
+                        versioned:new URL(location.href).searchParams.has('v'),
+                        gap:icon && field.getBoundingClientRect().left + parseFloat(style.borderLeftWidth)
+                            + parseFloat(style.paddingLeft) - icon.getBoundingClientRect().right};
+                })())JS";
+                tab->webview->ExecuteScript(tab->isInternal ? settingsProbe : probe, Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
                     [ok](HRESULT result, LPCWSTR json) -> HRESULT {
                         if (SUCCEEDED(result) && json) g_benchScriptResult = search::WideToUtf8(json);
                         g_pendingExit = ok && SUCCEEDED(result) ? 0 : 2;
@@ -2952,20 +2995,28 @@ static void AttachHandlers(Tab* t) {
                 tab->url = s;
                 tab->isPdf = IsPdfUrl(s);
                 if (tab == ActiveTab()) SyncChromeAndLayout();
+                else MarkChromeDirty();
             }
+            return S_OK;
+        }).Get(), &token);
+
+    wv->add_HistoryChanged(Callback<ICoreWebView2HistoryChangedEventHandler>(
+        [id](ICoreWebView2* sender, IUnknown*) -> HRESULT {
+            auto* tab = ActiveTab();
+            if (tab && tab->id == id && tab->webview.Get() == sender) MarkChromeDirty();
             return S_OK;
         }).Get(), &token);
 
     wv->add_DocumentTitleChanged(Callback<ICoreWebView2DocumentTitleChangedEventHandler>(
         [id](ICoreWebView2* sender, IUnknown*) -> HRESULT {
             auto* tab = FindTab(id);
-            if (!tab || tab->isInternal) return S_OK;
+            if (!tab || tab->isInternal || sender != tab->webview.Get()) return S_OK;
             PWSTR title = nullptr;
             if (SUCCEEDED(sender->get_DocumentTitle(&title)) && title) {
                 tab->title = title;
                 CoTaskMemFree(title);
                 if (!tab->isPrivate) ScheduleSessionSave();
-                if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+                MarkChromeDirty();
             }
             return S_OK;
         }).Get(), &token);
@@ -3005,9 +3056,20 @@ static void AttachHandlers(Tab* t) {
             auto* tab = FindTab(id);
             BOOL userInit = FALSE; args->get_IsUserInitiated(&userInit);
             args->put_Handled(TRUE);
-            if (!tab || g_bench) return S_OK;
-            std::wstring host = search::HostOfUrl(tab->url);
-            auto dec = g_permissions.get(host, search::PermissionKind::Popups, search::PermissionDecision::Ask);
+            if (!tab || tab->isInternal || g_bench) return S_OK;
+            // A subframe must never inherit the top document's popup grant.
+            ComPtr<ICoreWebView2NewWindowRequestedEventArgs3> details;
+            ComPtr<ICoreWebView2FrameInfo> frame;
+            PWSTR source = nullptr;
+            if (SUCCEEDED(args->QueryInterface(IID_PPV_ARGS(&details))) &&
+                SUCCEEDED(details->get_OriginalSourceFrameInfo(&frame)) && frame)
+                frame->get_Source(&source);
+            const auto origin = search::perm_detail::NormalizeOrigin(source ? source : L"");
+            CoTaskMemFree(source);
+            auto dec = tab->isPrivate ? search::PermissionDecision::Ask :
+                g_permissions.get(origin, search::PermissionKind::Popups);
+            if (!tab->isPrivate && origin.empty() && g_permissions.get(tab->url, search::PermissionKind::Popups) ==
+                    search::PermissionDecision::Deny) return S_OK;
             if (!userInit && dec != search::PermissionDecision::Allow) return S_OK;
             if (dec == search::PermissionDecision::Deny) return S_OK;
             ComPtr<ICoreWebView2Deferral> def;
@@ -3152,33 +3214,36 @@ static void AttachHandlers(Tab* t) {
     // Real PermissionRequested backed by PermissionStore + native PermPromptView
     wv->add_PermissionRequested(Callback<ICoreWebView2PermissionRequestedEventHandler>(
         [id](ICoreWebView2*, ICoreWebView2PermissionRequestedEventArgs* args) -> HRESULT {
-            if (g_bench) { args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY); return S_OK; }
             auto* tab = FindTab(id);
-            if (!tab) return S_OK;
+            ComPtr<ICoreWebView2PermissionRequestedEventArgs3> details;
+            // Keep one source of truth. A second saved decision in WebView2
+            // could outlive a reset in Settings or a private session.
+            if (FAILED(args->QueryInterface(IID_PPV_ARGS(&details))) ||
+                FAILED(details->put_SavesInProfile(FALSE)) || g_bench || !tab || tab->isInternal) {
+                args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                return S_OK;
+            }
             COREWEBVIEW2_PERMISSION_KIND rawKind{};
             args->get_PermissionKind(&rawKind);
             auto kindOpt = search::PermissionKindFromWebView2(rawKind);
             if (!kindOpt) return S_OK;
-            PWSTR uriRaw = nullptr;
-            std::wstring uri;
-            if (SUCCEEDED(args->get_Uri(&uriRaw)) && uriRaw) { uri = uriRaw; CoTaskMemFree(uriRaw); }
-            std::wstring host = search::HostOfUrl(uri.empty() ? tab->url : uri);
-            if (host.empty()) return S_OK;
-
-            auto defPolicy = (*kindOpt == search::PermissionKind::Notifications && !g_prefs.notificationsAsk)
+            PWSTR raw = nullptr;
+            args->get_Uri(&raw);
+            const auto origin = search::perm_detail::NormalizeOrigin(raw ? raw : L"");
+            CoTaskMemFree(raw);
+            args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
+            if (origin.empty()) return S_OK;
+            auto fallback = (*kindOpt == search::PermissionKind::Notifications && !g_prefs.notificationsAsk)
                 ? search::PermissionDecision::Deny : search::PermissionDecision::Ask;
-            auto saved = g_permissions.get(host, *kindOpt, defPolicy);
+            const auto saved = tab->isPrivate ? fallback : g_permissions.get(origin, *kindOpt, fallback);
             if (saved != search::PermissionDecision::Ask) {
                 args->put_State(search::PermissionDecisionToWebView2State(saved));
                 return S_OK;
             }
-            if (g_pendingPerm) {
-                args->put_State(COREWEBVIEW2_PERMISSION_STATE_DEFAULT);
-                return S_OK;
-            }
+            if (g_pendingPerm || tab != ActiveTab()) return S_OK;
             ComPtr<ICoreWebView2Deferral> def;
             if (SUCCEEDED(args->GetDeferral(&def)) && def) {
-                g_pendingPerm = PendingPermission{id, host, *kindOpt, args, def, false, nullptr, nullptr};
+                g_pendingPerm = PendingPermission{id, origin, *kindOpt, args, def};
                 SyncChromeAndLayout();
             }
             return S_OK;
@@ -3190,6 +3255,8 @@ static void AttachHandlers(Tab* t) {
             if (g_bench) { BenchFinish(6); return S_OK; }
             COREWEBVIEW2_PROCESS_FAILED_KIND kind{};
             args->get_ProcessFailedKind(&kind);
+            if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED ||
+                (g_pendingPerm && g_pendingPerm->tabId == id)) CancelPermissionPrompt();
             if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED) {
                 g_env.Reset();
                 g_envReady = false;
@@ -3213,11 +3280,13 @@ static void AttachHandlers(Tab* t) {
                 tab->crashed = true;
                 tab->unresponsive = false;
                 tab->loading = false;
-                if (tab == ActiveTab()) SyncChromeAndLayout();
+                if (tab == ActiveTab() || tab->id == g_splitTabId) SyncChromeAndLayout();
+                else MarkChromeDirty();
             } else if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE) {
                 tab->crashed = true;
                 tab->unresponsive = true;
-                if (tab == ActiveTab()) SyncChromeAndLayout();
+                if (tab == ActiveTab() || tab->id == g_splitTabId) SyncChromeAndLayout();
+                else MarkChromeDirty();
             }
             return S_OK;
         }).Get(), &token);
@@ -3281,6 +3350,9 @@ static void EnsureTabWebView(Tab* t) {
         ++tab->viewGeneration;
         tab->suspendPending = tab->cancelSuspend = tab->memoryLow = tab->asleep = false;
         tab->webDownloads = 0;
+        tab->retrySuspendAt = 0;
+        tab->findEventsHooked = false;
+        tab->playingAudio = false;
         tab->visible.reset();
         tab->lastBounds.reset();
         tab->controller = controller;
@@ -3321,7 +3393,7 @@ static void EnsureTabWebView(Tab* t) {
             tab->popupDeferral->Complete();
             tab->popupDeferral.Reset(); tab->popup.Reset();
         } else if (tab->isInternal) {
-            std::wstring nav = std::wstring(kInternalHostUrl) + L"?route=" + tab->internalRoute + L"&page=" + tab->internalPage;
+            std::wstring nav = std::wstring(kInternalHostUrl) + L"?v=" + g_internalPageVersion + L"&route=" + tab->internalRoute + L"&page=" + tab->internalPage;
             tab->webview->Navigate(nav.c_str());
         } else if (!tab->url.empty() && tab->url != L"about:blank") {
             tab->webview->Navigate(tab->url.c_str());
@@ -3419,6 +3491,7 @@ static void UpdateLifecycleSweepTimer() {
 }
 
 static void RestoreTabMemory(Tab* t) {
+    t->retrySuspendAt = 0;
     if (t->suspendPending) t->cancelSuspend = true;
     if (!t->webview || (!t->asleep && !t->memoryLow)) return;
     if (t->asleep) {
@@ -3437,7 +3510,7 @@ static void RestoreTabMemory(Tab* t) {
 }
 
 static void RequestTabSuspend(Tab* t) {
-    if (t->asleep || t->suspendPending || !CanSleepTab(t)) return;
+    if (t->asleep || t->suspendPending || GetTickCount64() < t->retrySuspendAt || !CanSleepTab(t)) return;
     ComPtr<ICoreWebView2_3> w3;
     if (FAILED(t->webview.As(&w3))) return;
     t->suspendPending = true;
@@ -3456,16 +3529,20 @@ static void RequestTabSuspend(Tab* t) {
                     g_lifecycle.applyAction({id, search::LifecycleActionKind::TrySuspend,
                                              search::TabLifecycleState::Suspended});
                 }
-                RebuildChromeState();
-                if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+                MarkChromeDirty();
+            } else if (!tab->cancelSuspend) {
+                tab->retrySuspendAt = GetTickCount64() + 120'000;
             }
             UpdateLifecycleSweepTimer();
             return S_OK;
         }).Get());
-    if (FAILED(hr)) t->suspendPending = false;
+    if (FAILED(hr)) {
+        t->suspendPending = false;
+        t->retrySuspendAt = GetTickCount64() + 120'000;
+    }
 }
 
-static void RunLifecycleSweep() {
+static void ApplyLifecyclePolicy() {
     if (g_bench || g_closing || !g_prefs.tabsSleep) return;
     for (auto& t : g_tabs) {
         if (!t->controller) continue;
@@ -3494,6 +3571,66 @@ static void RunLifecycleSweep() {
         }
     }
     UpdateLifecycleSweepTimer();
+}
+
+// A renderer can host frames from unrelated tabs. Attribute private commit
+// only when the runtime reports exactly one frame and it is a known top
+// frame. Missing, shared and subframe-only samples stay unknown (zero).
+static void SampleRendererMemory() {
+    std::map<UINT32, std::pair<int, uint64_t>> owners;
+    for (const auto& t : g_tabs) {
+        if (!t->webview) continue;
+        g_lifecycle.setEstimatedPrivateBytes(t->id, 0);
+        ComPtr<ICoreWebView2_20> view;
+        UINT32 frameId = 0;
+        if (SUCCEEDED(t->webview.As(&view)) && SUCCEEDED(view->get_FrameId(&frameId))) {
+            if (!owners.try_emplace(frameId, t->id, t->viewGeneration).second)
+                owners[frameId].first = -1;
+        }
+    }
+    ComPtr<ICoreWebView2Environment13> env;
+    if (owners.empty() || !g_env || FAILED(g_env.As(&env))) { ApplyLifecyclePolicy(); return; }
+    auto callback = Callback<ICoreWebView2GetProcessExtendedInfosCompletedHandler>(
+        [owners = std::move(owners), environment = g_env](HRESULT status, ICoreWebView2ProcessExtendedInfoCollection* infos) -> HRESULT {
+            if (g_closing || environment.Get() != g_env.Get()) return S_OK;
+            UINT32 count = 0;
+            if (SUCCEEDED(status) && infos) infos->get_Count(&count);
+            for (UINT32 i = 0; i < count; ++i) {
+                ComPtr<ICoreWebView2ProcessExtendedInfo> item;
+                ComPtr<ICoreWebView2FrameInfoCollection> frames;
+                ComPtr<ICoreWebView2FrameInfoCollectionIterator> it;
+                ComPtr<ICoreWebView2FrameInfo> frame;
+                ComPtr<ICoreWebView2FrameInfo2> detail;
+                ComPtr<ICoreWebView2ProcessInfo> process;
+                BOOL more = FALSE;
+                UINT32 key = 0;
+                INT32 pid = 0;
+                if (FAILED(infos->GetValueAtIndex(i, &item)) || !item ||
+                    FAILED(item->get_AssociatedFrameInfos(&frames)) || !frames ||
+                    FAILED(frames->GetIterator(&it)) || !it || FAILED(it->get_HasCurrent(&more)) || !more ||
+                    FAILED(it->GetCurrent(&frame)) || !frame || FAILED(it->MoveNext(&more)) || more ||
+                    FAILED(frame.As(&detail)) || FAILED(detail->get_FrameId(&key))) continue;
+                const auto owner = owners.find(key);
+                if (owner == owners.end()) continue;
+                auto* tab = FindTab(owner->second.first);
+                if (!tab || tab->viewGeneration != owner->second.second ||
+                    FAILED(item->get_ProcessInfo(&process)) || !process ||
+                    FAILED(process->get_ProcessId(&pid)) || pid <= 0) continue;
+                HANDLE handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, FALSE, (DWORD)pid);
+                if (!handle) continue;
+                PROCESS_MEMORY_COUNTERS_EX counters{};
+                if (K32GetProcessMemoryInfo(handle, reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters)))
+                    g_lifecycle.setEstimatedPrivateBytes(tab->id, counters.PrivateUsage);
+                CloseHandle(handle);
+            }
+            ApplyLifecyclePolicy();
+            return S_OK;
+        });
+    if (FAILED(env->GetProcessExtendedInfos(callback.Get()))) ApplyLifecyclePolicy();
+}
+
+static void RunLifecycleSweep() {
+    if (!g_bench && !g_closing && g_prefs.tabsSleep) SampleRendererMemory();
 }
 
 // ------------------------------------------------------------------ Tab operations
@@ -3532,10 +3669,7 @@ static void CloseTab(int idx) {
     auto& dying = g_tabs[idx];
     const int dyingId = dying->id;
     if (dyingId == g_splitTabId) g_splitTabId = -1;
-    if (g_pendingPerm && g_pendingPerm->tabId == dyingId) {
-        if (g_pendingPerm->deferral) g_pendingPerm->deferral->Complete();
-        g_pendingPerm.reset();
-    }
+    if (g_pendingPerm && g_pendingPerm->tabId == dyingId) CancelPermissionPrompt();
     if (!dying->isPrivate && !dying->url.empty() && dying->url != L"about:blank" && !dying->isInternal && MayRememberPage(dying->url)) {
         g_archive.insert(g_archive.begin(), {dying->title, dying->url, dying->groupId, dying->spaceId, search::NowEpoch()});
         if (g_archive.size() > 50) g_archive.resize(50);
@@ -3562,6 +3696,7 @@ static void SelectTab(int idx) {
     if (idx < 0 || idx >= (int)g_tabs.size()) return;
     HidePopupOverlay();
     if (idx != g_active && g_fullscreen) SetFullscreen(false);
+    if (g_pendingPerm && g_pendingPerm->tabId != g_tabs[idx]->id) CancelPermissionPrompt();
     if (auto* old = ActiveTab(); old && old->id != g_tabs[idx]->id) {
         g_prevActiveTabId = old->id;
     }
@@ -3574,7 +3709,7 @@ static void SelectTab(int idx) {
     g_lifecycle.activateTab(t->id, t->lastActiveTickMs);
     EnsureTabWebView(t);
     RestoreTabMemory(t);
-    RebuildChromeState();
+    SyncChromeAndLayout();
     // Auto-scroll active tab into view inside sidebar rail (BUG-35 fix!)
     for (int vi = 0; vi < (int)g_chrome.tabs.size(); ++vi) {
         if (g_chrome.tabs[vi].id == t->id) {
@@ -3582,7 +3717,6 @@ static void SelectTab(int idx) {
             break;
         }
     }
-    SyncChromeAndLayout();
     KickAnimation();
 }
 
@@ -3650,12 +3784,10 @@ static void NavigateActive(const std::wstring& raw) {
         OpenInternalPage(route, page);
         return;
     }
-    if (t->isInternal && g_envExtensionsActive) {
+    if (t->isInternal) {
         CreateTab(false, target);
         return;
     }
-    if (t->isInternal) ClearInternalHostMapping(t);
-    t->isInternal = false;
     t->phishVisible = false;
     t->crashed = false;
     t->unresponsive = false;
@@ -3690,7 +3822,7 @@ static void EnsureFindObject(Tab* t) {
             if (!tab) return S_OK;
             INT32 idx = 0; sender->get_ActiveMatchIndex(&idx);
             tab->findMatchIndex = idx;
-            if (tab == ActiveTab() && g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+            if (tab == ActiveTab()) MarkChromeDirty();
             return S_OK;
         }).Get(), &tk);
     t->find->add_MatchCountChanged(Callback<ICoreWebView2FindMatchCountChangedEventHandler>(
@@ -3699,7 +3831,7 @@ static void EnsureFindObject(Tab* t) {
             if (!tab) return S_OK;
             INT32 cnt = 0; sender->get_MatchCount(&cnt);
             tab->findMatchCount = cnt;
-            if (tab == ActiveTab() && g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+            if (tab == ActiveTab()) MarkChromeDirty();
             return S_OK;
         }).Get(), &tk);
 }
@@ -3732,7 +3864,7 @@ static void DoFind(bool next, bool restartIfChanged) {
         t->findTerm.clear();
         t->findMatchIndex = 0;
         t->findMatchCount = 0;
-        InvalidateRect(g_hwnd, nullptr, FALSE);
+        MarkChromeDirty();
         return;
     }
     if (t->findTerm == buf) {
@@ -3753,9 +3885,22 @@ static void DoFind(bool next, bool restartIfChanged) {
 
 // Run native confirmation and the picker outside WebView2 callbacks. The
 // renderer never supplies a filename, a profile or an executable command.
-static void LoadExtensionInteractive(int id) {
+static void LoadExtensionInteractive(int id, bool turnOff) {
     if (!ExtensionsPage(id)) return;
-    if (!g_envExtensionsActive) {
+    if (turnOff) {
+        if (!g_extensionsEnabled || MessageBoxW(g_hwnd,
+                L"Turn off extension support for all profiles after restart? Installed extensions will be kept.",
+                L"Turn off extensions", MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2) != IDYES ||
+                !ExtensionsPage(id)) return;
+        if (!search::WriteFileAtomic(g_dataDir / L"extensions.enabled", "0")) {
+            HydrateInternalTab(FindTab(id), L"Could not save extension preference");
+            return;
+        }
+        g_extensionsEnabled = false;
+        HydrateInternalTab(FindTab(id), g_envExtensionsActive ? L"Restart Search to turn off extensions" : L"Extensions off");
+        return;
+    }
+    if (!g_envExtensionsActive || !g_extensionsEnabled) {
         if (!g_extensionsEnabled) {
             if (MessageBoxW(g_hwnd, L"Enable WebView2 extension support after restarting Search?\n\n"
                     L"Previously installed extensions in your normal profiles may run again. "
@@ -3766,7 +3911,7 @@ static void LoadExtensionInteractive(int id) {
             }
             g_extensionsEnabled = true;
         }
-        HydrateInternalTab(FindTab(id), L"Restart Search to enable extensions");
+        HydrateInternalTab(FindTab(id), g_envExtensionsActive ? L"Extensions will stay enabled" : L"Restart Search to enable extensions");
         return;
     }
     wchar_t path[32768]{};
@@ -4083,6 +4228,8 @@ static void BenchFinish(int code) {
     if (!g_benchOutPrefix.empty()) {
         std::FILE* f = nullptr; _wfopen_s(&f, search::Utf8ToWide(g_benchOutPrefix).c_str(), L"wb");
         if (f) {
+            search::TabLifecycleEntry current;
+            if (auto* tab = ActiveTab()) g_lifecycle.getTab(tab->id, current);
             std::string doc = "{\"exit\":" + std::to_string(code) +
                 ",\"elapsedMs\":" + std::to_string((long long)MsSinceStart()) +
                 ",\"windowMs\":" + std::to_string(g_windowMs) +
@@ -4096,6 +4243,7 @@ static void BenchFinish(int code) {
                 ",\"tabCount\":" + std::to_string(g_tabs.size()) +
                 ",\"tabsCreatedMs\":" + std::to_string(g_tabsCreatedMs) +
                 ",\"passwordAutosave\":" + (g_benchPasswordAutosave < 0 ? "null" : g_benchPasswordAutosave ? "true" : "false") +
+                ",\"singleFrameRendererBytes\":" + std::to_string(current.estimatedPrivateBytes) +
                 ",\"memory\":" + BenchMemoryJson() +
                 ",\"probe\":" + (g_benchScriptResult.empty() ? std::string("null") : g_benchScriptResult) + "}";
             std::fwrite(doc.data(), 1, doc.size(), f);
@@ -4470,7 +4618,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_hwnd = hwnd;
         g_dpi = GetDpiForWindow(hwnd);
         RefreshTheme();
-        g_renderer.init(hwnd);
+        g_renderer.attach(hwnd);
         g_framePacer.attach(hwnd, kTimerAnim);
         g_addrEdit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL,
                                      0, 0, 100, 22, hwnd, (HMENU)(INT_PTR)3010, GetModuleHandleW(nullptr), nullptr);
@@ -4492,6 +4640,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOVE:
         if (g_addrEditing && overlay::g_sug.visible) PositionSuggestOverlay();
         return 0;
+    case WM_NCCALCSIZE:
+        // WM_GETMINMAXINFO already limits the outer frame to rcWork. DefWindowProc
+        // would inset the client a second time for WS_THICKFRAME, exposing the
+        // desktop on all four edges. Keep native resize borders when restored.
+        if (g_fullscreen || IsZoomed(hwnd)) return 0;
+        break;
     case WM_GETMINMAXINFO: {
         auto* m = (MINMAXINFO*)lp;
         m->ptMinTrackSize.x = Px(520);
@@ -4547,7 +4701,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_PAINT: {
         PAINTSTRUCT ps{};
         BeginPaint(hwnd, &ps);
-        RebuildChromeState();
+        if (g_chromeDirty) RebuildChromeState();
         g_renderer.render(g_theme, g_prefs, g_chrome);
         if (!g_bench) {
             if (g_renderer.needsMoreFrames() && !g_framePacer.isActive()) KickAnimation();
@@ -4787,16 +4941,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (g_pendingPerm) {
                 auto pp = std::move(*g_pendingPerm);
                 g_pendingPerm.reset();
-                if (hit.kind == HK::PermAllow) {
-                    g_permissions.set(pp.host, pp.kind, search::PermissionDecision::Allow);
-                    SavePermissions();
-                    if (pp.args) pp.args->put_State(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
-                } else if (hit.kind == HK::PermDeny) {
-                    g_permissions.set(pp.host, pp.kind, search::PermissionDecision::Deny);
-                    SavePermissions();
-                    if (pp.args) pp.args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
-                } else if (pp.args) {
-                    pp.args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                auto* owner = ActiveTab();
+                if (owner && owner->id == pp.tabId && hit.kind != HK::PermDismiss) {
+                    const auto decision = hit.kind == HK::PermAllow
+                        ? search::PermissionDecision::Allow : search::PermissionDecision::Deny;
+                    if (!owner->isPrivate && g_permissions.set(pp.host, pp.kind, decision)) SavePermissions();
+                    pp.args->put_State(search::PermissionDecisionToWebView2State(decision));
                 }
                 if (pp.deferral) pp.deferral->Complete();
                 SyncChromeAndLayout();
@@ -4832,7 +4982,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_TIMER:
         if (wp == kTimerAnim) {
             g_framePacer.beginFrame();
-            RebuildChromeState();
+            if (g_chromeDirty) RebuildChromeState();
             bool more = g_renderer.tickAnimation(GetTickCount64(), g_prefs, g_chrome);
             g_framePacer.endFrame(more); // IMMEDIATELY KillTimer when more == false!
             InvalidateRect(hwnd, nullptr, FALSE);
@@ -4852,7 +5002,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == kTimerLifecycleSweep) { RunLifecycleSweep(); return 0; }
         return 0;
     case WM_APP_EXT_LOADED:
-        LoadExtensionInteractive(static_cast<int>(wp));
+        LoadExtensionInteractive(static_cast<int>(wp), lp != 0);
         return 0;
     case WM_APP_BROWSER_CMD:
         if (!g_bench) {
@@ -4863,7 +5013,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_APP_DOWNLOAD_TICK:
         if (!g_closing) {
             RefreshVisibleInternalTabs(L"downloads");
-            InvalidateRect(hwnd, nullptr, FALSE);
+            MarkChromeDirty();
         }
         return 0;
     case WM_APP_PIPE_URL: {
@@ -4927,10 +5077,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         if (g_downloadManager) { g_downloadManager->shutdown(); g_downloadManager.reset(); }
         if (g_asyncWriter) { g_asyncWriter->flushNow(); g_asyncWriter.reset(); }
-        if (g_pendingPerm) {
-            if (g_pendingPerm->deferral) g_pendingPerm->deferral->Complete();
-            g_pendingPerm.reset();
-        }
+        CancelPermissionPrompt();
         for (auto& t : g_tabs) {
             if (t->popupDeferral) t->popupDeferral->Complete();
             if (t->find) { t->find->Stop(); t->find.Reset(); }
@@ -5030,7 +5177,8 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int) {
     }
 
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    g_dataDir = AppDataDir();
+    // Even an internal-page test generates HTML. Keep every test write outside the real profile.
+    g_dataDir = g_bench ? fs::path(UserDataDir()).parent_path() / L"shell" : AppDataDir();
 
     if (!g_bench) {
         std::error_code ec; fs::create_directories(g_dataDir, ec);

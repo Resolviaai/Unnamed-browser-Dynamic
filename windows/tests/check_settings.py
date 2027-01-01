@@ -31,16 +31,27 @@ try {
   if (!document.querySelector('[data-rpc="loadExtension"]')) throw Error('missing opt-in');
   STATE.extensionRequested=true;
   render();
-  if (document.querySelector('[data-rpc="loadExtension"]')) throw Error('premature install');
+  if (document.querySelector('[data-rpc="loadExtension"]') || !document.querySelector('[data-rpc="disableExtensionSupport"]')) throw Error('bad pending state');
   STATE.extensionActive=true;
   STATE.extensions=[{id:'a'.repeat(32),name:'<img alt="unsafe">',enabled:true}];
   render();
   if(document.querySelector('bdi img') || !document.querySelector('[data-rpc="disableExtension"]')) throw Error('extension list');
+  STATE.extensionRequested=false;
+  render();
+  if (document.querySelector('[data-rpc="loadExtension"]')?.textContent!=='Keep enabled') throw Error('bad opt-out state');
   document.documentElement.dataset.layoutCheck=JSON.stringify({pages,minGap,inputs});
 } catch(e) {document.documentElement.dataset.layoutCheck=String(e);}
 """
 html=html.replace('</script>',probe+'</script>')
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+    # First test the actual executable's internal host. A standalone HTML
+    # fixture alone cannot detect a stale executable or a routing failure.
+    internal=Path(folder)/'internal.json'
+    subprocess.run([sys.argv[1],'--bench','search://settings/extensions',str(internal)],check=True,timeout=40)
+    actual=json.loads(internal.read_text())['probe']
+    print(actual)
+    assert actual['origin']=='https://search.internal' and actual['page']=='Extensions'
+    assert actual['versioned'] and actual['enable'] and actual['gap'] >= 6
     src=Path(folder)/'settings.html'
     out=Path(folder)/'settings.json'
     src.write_text(html,encoding='utf8')
