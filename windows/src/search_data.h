@@ -1216,6 +1216,48 @@ struct HistoryStore {
         rebuildIndex();
     }
 
+    // Late-arriving document titles (DocumentTitleChanged fires after the
+    // NavigationCompleted record) update the stored entry in place.
+    bool updateTitle(const std::wstring& url, const std::wstring& title) {
+        if (url.empty() || title.empty()) return false;
+        ensureIndex();
+        auto it = urlIndex_.find(detail::CanonicalHistoryKey(url));
+        if (it == urlIndex_.end() || it->second >= entries.size()) return false;
+        auto& e = entries[it->second];
+        if (e.title == title) return false;
+        e.title = title;
+        return true;
+    }
+
+    // Full-history CSV export (not capped like the page's 500-row view),
+    // newest first, with local date+time for every visit record.
+    std::string dumpCsv() const {
+        auto copy = entries;
+        std::sort(copy.begin(), copy.end(), [](const HistoryEntry& a, const HistoryEntry& b) { return a.last > b.last; });
+        std::string out = "Title,URL,Visits,Last visited\r\n";
+        char stamp[32]{};
+        for (const auto& e : copy) {
+            std::time_t t = (std::time_t)e.last;
+            std::tm tmv{};
+            stamp[0] = '\0';
+            if (localtime_s(&tmv, &t) == 0) std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", &tmv);
+            auto esc = [](const std::wstring& v) {
+                std::string s = WideToUtf8(v);
+                std::string r;
+                r.reserve(s.size() + 2);
+                if (s.find_first_of(",\"\r\n") != std::string::npos) r.push_back('"');
+                for (char c : s) { if (c == '"') r += "\"\""; else r.push_back(c); }
+                if (r.size() > 0 && r.front() == '"') r.push_back('"');
+                return r;
+            };
+            out += esc(e.title); out.push_back(',');
+            out += esc(e.url); out.push_back(',');
+            out += std::to_string(e.count); out.push_back(',');
+            out += stamp; out += "\r\n";
+        }
+        return out;
+    }
+
     void clearSince(int64_t cutoffEpoch) {
         if (cutoffEpoch <= 0) { clear(); return; }
         entries.erase(std::remove_if(entries.begin(), entries.end(),

@@ -9,20 +9,24 @@
 #include "design_tokens.h"
 #include "search_prefs.h"
 #include "search_data.h"
+#include "search_permissions.h"
 #include <d2d1.h>
 #include <dwrite.h>
+#include <wincodec.h>
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
 
 #pragma comment(lib, "d2d1.lib")
 #pragma comment(lib, "dwrite.lib")
+#pragma comment(lib, "windowscodecs.lib")
 
 namespace search_chrome {
 
@@ -79,6 +83,7 @@ struct TabView {
     bool isPdf = false;
     int splitPaneIndex = -1;
     int blockedCount = 0;
+    std::wstring origin; // normalized scheme://host[:port] for favicon lookup
 };
 
 struct GroupView {
@@ -291,6 +296,76 @@ public:
         gradCacheValid_ = false;
         brush_.Reset();
         target_.Reset();
+        faviconTabs_.clear();
+        faviconOrigins_.clear();
+    }
+
+    // ---- Real site favicons (WebView2 GetFavicon PNG / fetched .ico bytes) ----
+    static wchar_t hostLetter(std::wstring_view urlOrHost) noexcept {
+        std::wstring_view s = urlOrHost;
+        const auto scheme = s.find(L"://");
+        if (scheme != std::wstring_view::npos) s = s.substr(scheme + 3);
+        const auto at = s.find(L'@');
+        if (at != std::wstring_view::npos) s = s.substr(at + 1);
+        while (!s.empty() && s.front() == L'[') { // IPv6 literal: first hex digit rules
+            s.remove_prefix(1);
+            break;
+        }
+        const auto end = s.find_first_of(L"/:?#]");
+        if (end != std::wstring_view::npos) s = s.substr(0, end);
+        if (search::EqualsIgnoreCaseAscii(s, L"about")) return L'\u2022';
+        if (search::StartsWithIgnoreCaseAscii(s, L"www.")) s.remove_prefix(4);
+        for (wchar_t c : s) {
+            if ((c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') || (c >= L'0' && c <= L'9'))
+                return (wchar_t)towupper(c);
+            if (c > 127) return c;
+        }
+        return L'\u2022';
+    }
+
+    bool setTabFavicon(int tabId, const std::vector<uint8_t>& bytes, const std::wstring& origin, bool cacheOrigin) {
+        if (tabId < 0 || bytes.empty() || bytes.size() > 1024 * 1024) return false;
+        if (!target_) { pendingTabFavicons_[tabId] = bytes; return true; }
+        auto bmp = decodeFavicon(bytes);
+        if (!bmp) return false;
+        faviconTabs_[tabId] = bmp;
+        if (cacheOrigin && !origin.empty()) faviconOrigins_[origin] = bmp;
+        return true;
+    }
+    bool setOriginFavicon(const std::wstring& origin, const std::vector<uint8_t>& bytes) {
+        if (origin.empty() || bytes.empty() || bytes.size() > 1024 * 1024) return false;
+        if (!target_) { pendingOriginFavicons_[origin] = bytes; return true; }
+        auto bmp = decodeFavicon(bytes);
+        if (!bmp) return false;
+        faviconOrigins_[origin] = bmp;
+        return true;
+    }
+    bool hasTabFavicon(int tabId) const { return faviconTabs_.count(tabId) || pendingTabFavicons_.count(tabId); }
+    bool hasOriginFavicon(const std::wstring& origin) const {
+        return faviconOrigins_.count(origin) || pendingOriginFavicons_.count(origin);
+    }
+    ID2D1Bitmap* faviconForTab(const TabView& t) const {
+        auto it = faviconTabs_.find(t.id);
+        if (it != faviconTabs_.end()) return it->second.Get();
+        if (!t.origin.empty()) {
+            auto io = faviconOrigins_.find(t.origin);
+            if (io != faviconOrigins_.end()) return io->second.Get();
+        }
+        return nullptr;
+    }
+    ID2D1Bitmap* faviconForUrl(std::wstring_view url) const {
+        const auto origin = search::perm_detail::NormalizeOrigin(url);
+        if (origin.empty()) return nullptr;
+        auto io = faviconOrigins_.find(origin);
+        return io == faviconOrigins_.end() ? nullptr : io->second.Get();
+    }
+    void pruneFavicons(const ChromeState& st) {
+        if (faviconTabs_.empty()) return;
+        for (auto it = faviconTabs_.begin(); it != faviconTabs_.end();) {
+            bool alive = false;
+            for (const auto& t : st.tabs) if (t.id == it->first) { alive = true; break; }
+            if (alive) ++it; else it = faviconTabs_.erase(it);
+        }
     }
 
     bool ensureTarget() {
@@ -316,6 +391,14 @@ public:
             return false;
         }
         gradCacheValid_ = false;
+        for (auto& [id, bytes] : pendingTabFavicons_) {
+            if (auto bmp = decodeFavicon(bytes)) faviconTabs_[id] = bmp;
+        }
+        pendingTabFavicons_.clear();
+        for (auto& [origin, bytes] : pendingOriginFavicons_) {
+            if (auto bmp = decodeFavicon(bytes)) faviconOrigins_[origin] = bmp;
+        }
+        pendingOriginFavicons_.clear();
         return true;
     }
 
@@ -446,6 +529,16 @@ public:
             float tgt = g.collapsed ? 1.0f : 0.0f;
             GroupAnimSlot* s = findOrAllocGroupSlot(h, tgt);
             moving |= search_ui::motion::approach(s->collapsed, tgt, dtSec, search_ui::motion::kMicroMs, instant, 0.01f);
+        }
+
+        // Mic: SAPI sends no audio-level events in silence, so pulse a baseline
+        // level while listening and let real levels ride on top of it.
+        if (st.listening) {
+            const float pulse = st.reduceMotion ? 0.25f : 0.22f + 0.13f * std::sin((float)nowMs * 0.008f);
+            voiceLevel_ = (std::max)(st.voiceLevel, pulse);
+            if (!instant) moving = true;
+        } else {
+            voiceLevel_ = 0.0f;
         }
 
         // Spinner angle & downloads arc only rotate while active
@@ -584,9 +677,18 @@ public:
         }
 
         if (prefs.bookmarksBar) {
-            float bh = 28.0f;
-            m.bmBarRect = D2D1::RectF(m.stageRect.left, m.stageRect.top, m.stageRect.right, m.stageRect.top + bh);
-            m.stageRect.top += bh + (m.cards ? 2.0f : 0.0f);
+            if (m.showSide) {
+                // Sidebar: the bookmarks bar shares the 32 DIP caption row above
+                // the stage (caption buttons own its right end) instead of
+                // floating as a second strip between the tabs and the page.
+                m.bmBarRect = D2D1::RectF(m.stageRect.left, 0.0f,
+                                          m.stageRect.right - search_ui::kCaptionReserveWidth,
+                                          search_ui::kCaptionStripHeight);
+            } else {
+                float bh = 28.0f;
+                m.bmBarRect = D2D1::RectF(m.stageRect.left, m.stageRect.top, m.stageRect.right, m.stageRect.top + bh);
+                m.stageRect.top += bh + (m.cards ? 2.0f : 0.0f);
+            }
         }
 
         D2D1_RECT_F inner = m.stageRect;
@@ -679,6 +781,7 @@ public:
         tickAnimation(GetTickCount64(), prefs, st);
 
         layout_ = computeLayout(sz.width, sz.height, prefs, st);
+        pruneFavicons(st);
         hits_.clear();
         pendingTooltip_.clear();
         st.hoveredTooltip.clear();
@@ -775,6 +878,12 @@ private:
     ComPtr<ID2D1Factory> d2dFactory_;
     ComPtr<IDWriteFactory> dwriteFactory_;
     ComPtr<ID2D1HwndRenderTarget> target_;
+    ComPtr<IWICImagingFactory> wicFactory_;
+    std::map<int, ComPtr<ID2D1Bitmap>> faviconTabs_;
+    std::map<std::wstring, ComPtr<ID2D1Bitmap>> faviconOrigins_;
+    std::map<int, std::vector<uint8_t>> pendingTabFavicons_;
+    std::map<std::wstring, std::vector<uint8_t>> pendingOriginFavicons_;
+    float voiceLevel_ = 0.0f; // smoothed mic level; pulses while listening before first level event
     ComPtr<ID2D1SolidColorBrush> brush_;
     ComPtr<ID2D1LinearGradientBrush> gradBrush_;
     std::wstring gradThemeCache_;
@@ -841,8 +950,47 @@ private:
         return h;
     }
 
+    ComPtr<ID2D1Bitmap> decodeFavicon(const std::vector<uint8_t>& bytes) {
+        if (!target_ || bytes.empty()) return nullptr;
+        if (!wicFactory_) {
+            if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                        IID_PPV_ARGS(&wicFactory_)))) return nullptr;
+        }
+        ComPtr<IWICStream> stream;
+        if (FAILED(wicFactory_->CreateStream(&stream)) ||
+            FAILED(stream->InitializeFromMemory(const_cast<BYTE*>(bytes.data()), (DWORD)bytes.size()))) return nullptr;
+        ComPtr<IWICBitmapDecoder> decoder;
+        if (FAILED(wicFactory_->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder))) return nullptr;
+        ComPtr<IWICBitmapFrameDecode> frame;
+        if (FAILED(decoder->GetFrame(0, &frame)) || !frame) return nullptr;
+        ComPtr<IWICFormatConverter> converter;
+        if (FAILED(wicFactory_->CreateFormatConverter(&converter)) ||
+            FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
+                                         nullptr, 0.0, WICBitmapPaletteTypeCustom))) return nullptr;
+        ComPtr<IWICBitmapSource> source = converter;
+        UINT w = 0, h = 0;
+        if (SUCCEEDED(converter->GetSize(&w, &h)) && (w > 64 || h > 64) && w && h) {
+            const float scale = 64.0f / (float)(w > h ? w : h);
+            ComPtr<IWICBitmapScaler> scaler;
+            if (SUCCEEDED(wicFactory_->CreateBitmapScaler(&scaler)) &&
+                SUCCEEDED(scaler->Initialize(converter.Get(), (UINT)(w * scale + 0.5f), (UINT)(h * scale + 0.5f),
+                                             WICBitmapInterpolationModeFant)) && scaler) source = scaler;
+        }
+        ComPtr<ID2D1Bitmap> bmp;
+        if (FAILED(target_->CreateBitmapFromWicBitmap(source.Get(), &bmp)) || !bmp) return nullptr;
+        return bmp;
+    }
+
+    bool drawFaviconBitmap(ID2D1Bitmap* bmp, D2D1_RECT_F rc) {
+        if (!bmp || !target_ || rc.right <= rc.left || rc.bottom <= rc.top) return false;
+        target_->DrawBitmap(bmp, rc, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        return true;
+    }
+    bool drawTabFavicon(const TabView& t, D2D1_RECT_F rc) { return drawFaviconBitmap(faviconForTab(t), rc); }
+    bool drawUrlFavicon(std::wstring_view url, D2D1_RECT_F rc) { return drawFaviconBitmap(faviconForUrl(url), rc); }
+
     static bool hasContinuousAnimation(const ChromeState& st) noexcept {
-        return st.activeLoading || st.downloads.activeCount > 0 || st.anyTabLoading;
+        return st.activeLoading || st.downloads.activeCount > 0 || st.anyTabLoading || st.listening;
     }
 
     void syncInstant(const search::Preferences& prefs, const ChromeState& st) {
@@ -1506,9 +1654,11 @@ private:
                 drawFocusOutline(dpr, rad, th, st, HitKind::PinTab, ti);
                 if (t.loading) {
                     drawSpinner((dpr.left + dpr.right) * 0.5f, (dpr.top + dpr.bottom) * 0.5f, 5.2f, th.muted, 1.4f);
+                } else if (!t.isPrivate && drawTabFavicon(t, D2D1::RectF(dpr.left + (dpr.right - dpr.left - 18.0f) * 0.5f, dpr.top + (dpr.bottom - dpr.top - 18.0f) * 0.5f, dpr.right - (dpr.right - dpr.left - 18.0f) * 0.5f, dpr.bottom - (dpr.bottom - dpr.top - 18.0f) * 0.5f))) {
+                    // Site favicon centered in the pinned square.
                 } else {
-                    std::wstring letter = t.isPrivate ? L"P" : (t.title.empty() ? L"•" : std::wstring(1, (wchar_t)towupper(t.title[0])));
-                    drawText(letter, dpr, fontTitleCenter_.Get(), t.active ? th.ink : (t.isPrivate ? th.privateTint : th.muted));
+                    wchar_t letter = t.isPrivate ? L'P' : hostLetter(t.host.empty() ? t.title : t.host);
+                    drawText(std::wstring(1, letter), dpr, fontTitleCenter_.Get(), t.active ? th.ink : (t.isPrivate ? th.privateTint : th.muted));
                 }
                 registerTooltip(st, HitKind::PinTab, ti, pr, t.title.empty() ? t.host.c_str() : t.title.c_str());
             }
@@ -1632,11 +1782,15 @@ private:
                 drawIcon("warning", (mr.left + mr.right) * 0.5f, (mr.top + mr.bottom) * 0.5f, th.danger, 0.88f);
             } else if (t.loading) {
                 drawSpinner((mr.left + mr.right) * 0.5f, (mr.top + mr.bottom) * 0.5f, 5.2f, t.active ? th.ink : th.muted, 1.45f);
+            } else if (!t.isPrivate && drawTabFavicon(t, D2D1::RectF(mr.left + 1.0f, mr.top + 1.0f, mr.right - 1.0f, mr.bottom - 1.0f))) {
+                // Real site favicon fills the mark square.
+            } else if (!t.isPrivate && (t.host.empty() || search::EqualsIgnoreCaseAscii(t.host, L"about:blank"))) {
+                drawIcon("plus", (mr.left + mr.right) * 0.5f, (mr.top + mr.bottom) * 0.5f, th.muted, 0.8f);
             } else {
                 auto mf = t.isPrivate ? search_ui::RGBA{th.privateTint.r, th.privateTint.g, th.privateTint.b, 0.22f} : th.markFill;
                 fillRound(mr, 4.5f, mf);
-                std::wstring letter = t.isPrivate ? L"P" : (t.title.empty() ? L"N" : std::wstring(1, (wchar_t)towupper(t.title[0])));
-                drawText(letter, mr, fontMicro_.Get(), t.isPrivate ? th.privateTint : th.muted);
+                wchar_t letter = t.isPrivate ? L'P' : hostLetter(t.host.empty() ? t.title : t.host);
+                drawText(std::wstring(1, letter), mr, fontMicro_.Get(), t.isPrivate ? th.privateTint : th.muted);
             }
 
             // Trailing audio/mute button & close cross
@@ -1868,8 +2022,10 @@ private:
             D2D1_RECT_F pr = D2D1::RectF(x, cy - 13.0f, x + 26.0f, cy + 13.0f);
             hits_.push_back({HitKind::PinTab, pr, (int)i, {}});
             fillRound(pr, 6.0f, t.active ? th.pinLive : (isHover(st, HitKind::PinTab, (int)i) ? th.wash : th.tile));
-            std::wstring letter = t.isPrivate ? L"P" : (t.title.empty() ? L"•" : std::wstring(1, (wchar_t)towupper(t.title[0])));
-            drawText(letter, pr, fontMicro_.Get(), t.active ? th.ink : (t.isPrivate ? th.privateTint : th.muted));
+            if (t.isPrivate || !drawTabFavicon(t, D2D1::RectF(pr.left + 5.0f, pr.top + 5.0f, pr.right - 5.0f, pr.bottom - 5.0f))) {
+                wchar_t letter = t.isPrivate ? L'P' : hostLetter(t.host.empty() ? t.title : t.host);
+                drawText(std::wstring(1, letter), pr, fontMicro_.Get(), t.active ? th.ink : (t.isPrivate ? th.privateTint : th.muted));
+            }
             x += 30.0f;
         }
 
@@ -1900,10 +2056,20 @@ private:
                 auto gc = search_ui::kSpaceColours[std::clamp(e.groupColour, 0, 5)];
                 fillRound(D2D1::RectF(rr.left + 6.0f, rr.bottom - 2.0f, rr.right - 6.0f, rr.bottom), 1.0f, gc, 0.85f);
             }
+            float tLeft = rr.left + 10.0f;
             if (t.loading && tabW >= 54.0f) {
                 drawSpinner(rr.left + 12.0f, cy, 4.4f, t.active ? th.ink : th.muted, 1.3f);
+                tLeft = rr.left + 22.0f;
+            } else if (tabW >= 54.0f && !t.title.empty()) {
+                D2D1_RECT_F fr = D2D1::RectF(rr.left + 8.0f, cy - 8.0f, rr.left + 24.0f, cy + 8.0f);
+                if (!t.isPrivate && drawTabFavicon(t, fr)) {
+                    tLeft = rr.left + 28.0f;
+                } else if (!t.isPrivate && !t.host.empty() && !search::EqualsIgnoreCaseAscii(t.host, L"about:blank")) {
+                    fillRound(fr, 4.0f, th.markFill);
+                    drawText(std::wstring(1, hostLetter(t.host)), fr, fontMicro_.Get(), th.muted);
+                    tLeft = rr.left + 28.0f;
+                }
             }
-            float tLeft = rr.left + ((t.loading && tabW >= 54.0f) ? 22.0f : 10.0f);
             std::wstring label = t.title.empty() ? L"New tab" : t.title;
             drawText(label, D2D1::RectF(tLeft, rr.top, rr.right - (hov ? 22.0f : 8.0f), rr.bottom),
                      fontTitle_.Get(), t.active ? th.ink : th.muted,
@@ -1920,25 +2086,36 @@ private:
 
     void drawBookmarksBar(const search_ui::Theme& th, ChromeState& st) {
         const auto br = layout_.bmBarRect;
+        if (br.right <= br.left || br.bottom <= br.top) return;
+        const float cy = (br.top + br.bottom) * 0.5f;
+        const float ih = (std::min)(22.0f, (std::max)(14.0f, br.bottom - br.top - 8.0f));
         float x = br.left + 8.0f;
         const float maxX = br.right - 30.0f;
         for (size_t i = 0; i < st.barBookmarks.size(); ++i) {
             const auto& bm = st.barBookmarks[i];
-            float w = std::clamp(measureTextWidth(bm.title, fontSmall_.Get()) + 18.0f, 44.0f, 168.0f);
+            float w = std::clamp(measureTextWidth(bm.title, fontSmall_.Get()) + 36.0f, 56.0f, 186.0f);
             if (x + w > maxX) {
                 st.hasBookmarkOverflow = true;
-                D2D1_RECT_F ovRc = D2D1::RectF(br.right - 26.0f, br.top + 2.0f, br.right - 4.0f, br.bottom - 2.0f);
+                D2D1_RECT_F ovRc = D2D1::RectF(br.right - 26.0f, cy - ih * 0.5f, br.right - 4.0f, cy + ih * 0.5f);
                 drawDoor(th, st, ovRc, HitKind::BmOverflow, "more", true, -1, false, L"More bookmarks", 0.85f);
                 break;
             }
-            D2D1_RECT_F rc = D2D1::RectF(x, br.top + 2, x + w, br.bottom - 2);
+            D2D1_RECT_F rc = D2D1::RectF(x, cy - ih * 0.5f, x + w, cy + ih * 0.5f);
             hits_.push_back({HitKind::BookmarksBarItem, rc, (int)i, bm.url});
             float ha = hoverAlpha(HitKind::BookmarksBarItem, (int)i);
             if (ha > 0.01f) fillRound(rc, 6.0f, th.hover, ha);
-            drawText(bm.title, D2D1::RectF(rc.left + 8, rc.top, rc.right - 8, rc.bottom), fontSmall_.Get(),
+            D2D1_RECT_F fr = D2D1::RectF(rc.left + 6.0f, cy - 8.0f, rc.left + 22.0f, cy + 8.0f);
+            if (!drawUrlFavicon(bm.url, fr)) {
+                fillRound(fr, 4.0f, th.markFill);
+                drawText(std::wstring(1, hostLetter(bm.url)), fr, fontMicro_.Get(), th.muted);
+            }
+            drawText(bm.title, D2D1::RectF(rc.left + 26, rc.top, rc.right - 8, rc.bottom), fontSmall_.Get(),
                      isHover(st, HitKind::BookmarksBarItem, (int)i) ? th.ink : th.muted);
+            registerTooltip(st, HitKind::BookmarksBarItem, (int)i, rc, bm.title.c_str());
             x += w + 4.0f;
         }
+        if (!layout_.showSide && layout_.cards)
+            line(br.left + 6.0f, br.bottom + 1.0f, br.right - 6.0f, br.bottom + 1.0f, th.hairline, 1.0f);
     }
 
     void drawStageCard(const search_ui::Theme& th, const search::Preferences& prefs, ChromeState& st) {
@@ -2066,7 +2243,7 @@ private:
             for (int i = -columns; i <= columns; ++i) {
                 const float x = mx - 32 - (columns-i)*4.0f;
                 const float wave = st.reduceMotion ? .5f : .7f + .3f * std::cos((float)i * 1.35f);
-                const int height = (int)(st.voiceLevel * 4 * wave * (1 - std::abs(i)/(columns+1.0f)));
+                const int height = (int)(voiceLevel_ * 4 * wave * (1 - std::abs(i)/(columns+1.0f)));
                 for (int j = -height; j <= height; ++j)
                     fillRound(D2D1::RectF(x-1, cy+j*3-1, x+1, cy+j*3+1), 1, inkCol);
             }

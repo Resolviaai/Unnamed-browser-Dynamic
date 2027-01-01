@@ -17,6 +17,7 @@
 #include <webauthn.h>
 #include <psapi.h>
 #include <sapi.h>
+#include <winhttp.h>
 #pragma comment(lib, "sapi.lib")
 #include <tlhelp32.h>
 #include <d2d1.h>
@@ -112,6 +113,7 @@ enum {
     WM_APP_EXT_LOADED = WM_APP + 5,
     WM_APP_CLEAR_PASSWORDS = WM_APP + 6,
     WM_APP_VOICE = WM_APP + 7,
+    WM_APP_FAVICON = WM_APP + 8,
 };
 
 
@@ -1548,6 +1550,73 @@ static std::wstring InternalAddress(const Tab& t) {
         (t.internalRoute == L"settings" && !t.internalPage.empty() ? L"/" + t.internalPage : L"");
 }
 
+// Bookmark-bar favicons: fetched once per origin from the site's own
+// /favicon.ico on a detached thread, then handed to the renderer bitmap
+// cache on the UI thread. Failures are not retried (no request storms).
+struct FaviconFetchResult {
+    std::wstring origin;
+    std::vector<uint8_t> bytes;
+};
+static std::set<std::wstring> g_faviconRequested; // UI thread only
+
+static std::vector<uint8_t> FetchOriginFavicon(const std::wstring& origin) {
+    std::vector<uint8_t> out;
+    const bool https = search::StartsWithIgnoreCaseAscii(origin, L"https://");
+    std::wstring_view rest = origin.substr(origin.find(L"://") + 3);
+    std::wstring hostport(rest);
+    const auto colon = hostport.rfind(L':');
+    INTERNET_PORT port = https ? INTERNET_DEFAULT_HTTPS_PORT : INTERNET_DEFAULT_HTTP_PORT;
+    if (colon != std::wstring::npos) {
+        port = (INTERNET_PORT)std::clamp(wcstoul(hostport.substr(colon + 1).c_str(), nullptr, 10), 1UL, 65535UL);
+        hostport = hostport.substr(0, colon);
+    }
+    if (hostport.empty()) return out;
+    HINTERNET session = WinHttpOpen(L"SAPPION/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                                    WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!session) return out;
+    WinHttpSetTimeouts(session, 3000, 3000, 3000, 3000);
+    HINTERNET conn = WinHttpConnect(session, hostport.c_str(), port, 0);
+    HINTERNET req = conn ? WinHttpOpenRequest(conn, L"GET", L"/favicon.ico", nullptr, WINHTTP_NO_REFERER,
+                                              WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                              https ? WINHTTP_FLAG_SECURE : 0) : nullptr;
+    if (req && WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+        WinHttpReceiveResponse(req, nullptr)) {
+        DWORD status = 0, size = sizeof(status);
+        if (WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX) &&
+            status == 200) {
+            for (;;) {
+                DWORD avail = 0;
+                if (!WinHttpQueryDataAvailable(req, &avail) || avail == 0) break;
+                std::vector<uint8_t> chunk(avail);
+                DWORD read = 0;
+                if (!WinHttpReadData(req, chunk.data(), avail, &read) || read == 0) break;
+                chunk.resize(read);
+                out.insert(out.end(), chunk.begin(), chunk.end());
+                if (out.size() > 512 * 1024) { out.clear(); break; }
+            }
+        }
+    }
+    if (req) WinHttpCloseHandle(req);
+    if (conn) WinHttpCloseHandle(conn);
+    WinHttpCloseHandle(session);
+    return out;
+}
+
+static void RequestBookmarkFavicons() {
+    if (g_bench || !g_prefs.bookmarksBar || !g_hwnd || g_closing) return;
+    for (const auto& bm : g_bookmarks.items) {
+        const auto origin = search::perm_detail::NormalizeOrigin(bm.url);
+        if (origin.empty() || g_faviconRequested.contains(origin) || g_renderer.hasOriginFavicon(origin)) continue;
+        g_faviconRequested.insert(origin);
+        std::thread([origin]() {
+            auto* result = new FaviconFetchResult{origin, FetchOriginFavicon(origin)};
+            if (g_hwnd && !g_closing) PostMessageW(g_hwnd, WM_APP_FAVICON, 0, (LPARAM)result);
+            else delete result;
+        }).detach();
+    }
+}
+
 static void RebuildChromeState() {
     g_chromeDirty = false;
     auto* at = ActiveTab();
@@ -1630,7 +1699,8 @@ static void RebuildChromeState() {
             t->isPrivate, t->pinned, t->loading, i == g_active,
             t->id == g_splitTabId, t->asleep || t->discarded, t->playingAudio,
             t->muted, t->crashed, t->isPdf,
-            (i == g_active ? 0 : (t->id == g_splitTabId ? 1 : -1)), t->blockedCount
+            (i == g_active ? 0 : (t->id == g_splitTabId ? 1 : -1)), t->blockedCount,
+            search::perm_detail::NormalizeOrigin(t->url)
         });
     }
 
@@ -1689,6 +1759,7 @@ static void RebuildChromeState() {
 
     if (g_prefs.bookmarksBar) g_chrome.barBookmarks = g_bookmarks.items;
     else g_chrome.barBookmarks.clear();
+    RequestBookmarkFavicons();
 
     Tab* sec = g_splitTabId >= 0 ? FindTab(g_splitTabId) : nullptr;
     g_chrome.splitActive = (sec != nullptr && sec != at);
@@ -1839,7 +1910,11 @@ static void StopVoice() {
 
 static void StartVoice() {
     auto* t = ActiveTab();
-    if (!t || g_bench || !g_chrome.activeIsBlank || g_chrome.listening) return;
+    if (!t || g_bench || g_chrome.listening) return;
+    if (!g_chrome.activeIsBlank) {
+        SetToast(L"Dictation works on a new tab — open one, then tap the microphone.");
+        return;
+    }
     EndAddressEdit();
     SetFocus(g_hwnd);
     g_voiceTab = t->id;
@@ -1864,6 +1939,7 @@ static void StartVoice() {
         return;
     }
     g_chrome.listening = true;
+    SetToast(L"Listening — speak now, or tap the microphone to stop.");
     InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 
@@ -1875,6 +1951,7 @@ static void VoiceEvent() {
         std::wstring phrase;
         if (ev.eEventId == SPEI_SR_AUDIO_LEVEL) {
             g_chrome.voiceLevel = std::clamp((float)ev.wParam/100.f,0.f,1.f);
+            if (ev.wParam > 3 && g_hwnd) SetTimer(g_hwnd, kTimerVoice, 20000, nullptr); // real audio extends the session
             InvalidateRect(g_hwnd, nullptr, FALSE);
         } else if (ev.eEventId == SPEI_RECOGNITION && ev.lParam) {
             PWSTR words = nullptr;
@@ -1885,11 +1962,13 @@ static void VoiceEvent() {
         }
         if (ev.elParamType == SPET_LPARAM_IS_OBJECT && ev.lParam) reinterpret_cast<IUnknown*>(ev.lParam)->Release();
         if (!result) continue;
+        // False recognitions and empty phrases are noise endpoints, not the
+        // end of dictation: keep listening until the user stops or times out.
+        if (phrase.empty()) continue;
         auto* t = ActiveTab();
         const bool current = t && t->id == g_voiceTab && g_chrome.activeIsBlank;
         StopVoice();
         if (!current) return;
-        if (phrase.empty()) { SetToast(L"No speech detected. Try again."); return; }
         if (!t->centerDraft.empty()) phrase.insert(0,1,L' ');
         BeginAddressEdit(false,true);
         SendMessageW(g_addrEdit,EM_REPLACESEL,TRUE,(LPARAM)phrase.c_str());
@@ -2806,6 +2885,20 @@ static void HandleInternalMessage(Tab* t, ICoreWebView2WebMessageReceivedEventAr
             bool ok = g_bookmarks.saveNetscapeHtml(path);
             HydrateInternalTab(t, ok ? L"Bookmarks exported" : L"Export failed");
         }
+    } else if (type == "exportHistory") {
+        wchar_t path[MAX_PATH] = L"sappion-history.csv";
+        OPENFILENAMEW ofn{sizeof(ofn)};
+        ofn.hwndOwner = g_hwnd;
+        ofn.lpstrFilter = L"CSV History (*.csv)\0*.csv\0All Files (*.*)\0*.*\0";
+        ofn.lpstrFile = path; ofn.nMaxFile = MAX_PATH;
+        ofn.lpstrDefExt = L"csv";
+        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
+        if (GetSaveFileNameW(&ofn)) {
+            const std::string csv = g_history.dumpCsv();
+            const bool ok = search::WriteFileAtomic(path, csv);
+            HydrateInternalTab(t, ok ? L"History exported (" + std::to_wstring(g_history.entries.size()) + L" entries)"
+                                     : L"History export failed");
+        }
     } else if (type == "clearHistory") {
         g_history.clear();
         SaveHistoryAsync(true);
@@ -3027,6 +3120,31 @@ static bool DispatchShortcut(UINT vk, bool ctrl, bool shift, bool alt, bool from
 }
 
 // ------------------------------------------------------------------ WebView2 handlers
+// Fetch the page's real favicon (PNG) from WebView2 and hand the bytes to
+// the renderer cache. Private tabs cache by tab id only, never by origin.
+static void FetchTabFavicon(Tab* tab) {
+    if (!tab || tab->isInternal || !tab->webview) return; // refetch freely: same-tab navigations change origin
+    ComPtr<ICoreWebView2_15> w15;
+    if (FAILED(tab->webview->QueryInterface(IID_PPV_ARGS(&w15))) || !w15) return;
+    const int id = tab->id;
+    w15->GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
+        Callback<ICoreWebView2GetFaviconCompletedHandler>(
+            [id](HRESULT hr, IStream* stream) -> HRESULT {
+                if (FAILED(hr) || !stream) return S_OK;
+                STATSTG st{};
+                if (FAILED(stream->Stat(&st, STATFLAG_NONAME)) || st.cbSize.QuadPart <= 0 ||
+                    st.cbSize.QuadPart > 1024 * 1024) return S_OK;
+                std::vector<uint8_t> bytes((size_t)st.cbSize.QuadPart);
+                ULONG read = 0;
+                if (FAILED(stream->Read(bytes.data(), (ULONG)bytes.size(), &read)) || read != bytes.size()) return S_OK;
+                auto* t2 = FindTab(id);
+                if (!t2) return S_OK;
+                const auto origin = search::perm_detail::NormalizeOrigin(t2->url);
+                if (g_renderer.setTabFavicon(id, bytes, origin, !t2->isPrivate)) MarkChromeDirty();
+                return S_OK;
+            }).Get());
+}
+
 static void AttachHandlers(Tab* t) {
     auto* wv = t->webview.Get();
     const int id = t->id;
@@ -3176,6 +3294,7 @@ static void AttachHandlers(Tab* t) {
                     g_history.record(tab->url, tab->title);
                     SaveHistoryAsync(false);
                 }
+                FetchTabFavicon(tab);
                 ScheduleSessionSave();
                 InjectCurtainForCurrentHost(tab);
                 if (g_prefs.pagesDusk) InjectDuskIfEnabled(tab);
@@ -3274,11 +3393,28 @@ static void AttachHandlers(Tab* t) {
             if (SUCCEEDED(sender->get_DocumentTitle(&title)) && title) {
                 tab->title = title;
                 CoTaskMemFree(title);
-                if (!tab->isPrivate) ScheduleSessionSave();
+                if (!tab->isPrivate) {
+                    ScheduleSessionSave();
+                    if (MayRememberPage(tab->url) && g_history.updateTitle(tab->url, tab->title))
+                        SaveHistoryAsync(false);
+                }
                 MarkChromeDirty();
             }
             return S_OK;
         }).Get(), &token);
+
+    // Real site favicon: refresh the cached bitmap whenever WebView2 reports a new one.
+    {
+        ComPtr<ICoreWebView2_15> w15;
+        if (SUCCEEDED(wv->QueryInterface(IID_PPV_ARGS(&w15)))) {
+            w15->add_FaviconChanged(Callback<ICoreWebView2FaviconChangedEventHandler>(
+                [id](ICoreWebView2*, IUnknown*) -> HRESULT {
+                    auto* tab = FindTab(id);
+                    if (tab) FetchTabFavicon(tab);
+                    return S_OK;
+                }).Get(), &token);
+        }
+    }
 
     // Audio playing state tracking for TabLifecycleManager protection & audio badge
     ComPtr<ICoreWebView2_8> w8;
@@ -4944,6 +5080,17 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (!wp) { StopVoice(); overlay::HideHint(); }
         break;
     case WM_APP_VOICE: VoiceEvent(); return 0;
+    case WM_APP_FAVICON: {
+        auto* result = reinterpret_cast<FaviconFetchResult*>(lp);
+        if (result) {
+            if (!result->bytes.empty()) {
+                g_renderer.setOriginFavicon(result->origin, result->bytes);
+                MarkChromeDirty();
+            }
+            delete result;
+        }
+        return 0;
+    }
     case WM_MOVE:
         overlay::HideHint();
         if (g_addrEditing && overlay::g_sug.visible) PositionSuggestOverlay();
@@ -5306,7 +5453,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_TIMER:
-        if (wp == kTimerVoice) { StopVoice(); return 0; }
+        if (wp == kTimerVoice) {
+            if (g_chrome.listening) { StopVoice(); SetToast(L"Dictation timed out — tap the microphone to try again."); }
+            return 0;
+        }
         if (wp == kTimerHover) { overlay::ShowHint(); return 0; }
         if (wp == kTimerAnim) {
             g_framePacer.beginFrame();

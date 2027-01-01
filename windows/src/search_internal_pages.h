@@ -853,12 +853,20 @@ function renderBookmarks() {
     </div>`;
 }
 
+function fmtWhen(epochSec) {
+  const t = Number(epochSec || 0) * 1000;
+  if (!t) return 'Unknown date';
+  const d = new Date(t);
+  const day = d.toLocaleDateString(undefined, {day:'numeric', month:'short', year:'numeric'});
+  const time = d.toLocaleTimeString(undefined, {hour:'numeric', minute:'2-digit'});
+  return `${day} · ${time}`;
+}
 function renderHistoryListHtml() {
   const q = STATE.query.toLowerCase();
   const list = STATE.history.filter(h => !q || (h.title+' '+h.url).toLowerCase().includes(q));
   if (list.length === 0) return `<div class="empty">No history entries yet.</div>`;
   return list.map(h => `<div class="item-row">
-    <div class="item-meta" data-action="openUrl" data-url="${esc(h.url)}"><div class="item-title">${esc(h.title||h.url)}</div><div class="item-sub">${esc(h.url)}</div></div>
+    <div class="item-meta" data-action="openUrl" data-url="${esc(h.url)}"><div class="item-title">${esc(h.title||h.url)}</div><div class="item-sub">${esc(h.url)}</div><div class="item-sub">${esc(fmtWhen(h.last))}</div></div>
     <div class="item-actions"><span class="badge">${esc(h.count)}×</span><button class="btn btn-sm btn-danger" data-action="send" data-rpc="deleteHistory" data-url="${esc(h.url)}">Remove</button></div>
   </div>`).join('');
 }
@@ -867,6 +875,7 @@ function renderHistory() {
   return `<div class="page-title">History</div><div class="page-sub">Private tabs are never stored here.</div>
     <div class="list-toolbar">
       <input id="histSearch" type="text" placeholder="Search history…" value="${esc(STATE.query)}" data-input="searchList">
+      <button class="btn" data-action="send" data-rpc="exportHistory">Export history</button>
       <button class="btn btn-danger" data-action="confirmClearHistory">${STATE.confirmKey==='clearHist'?'Confirm Clear All':'Clear All'}</button>
     </div>
     <div class="card"><div id="histList">${renderHistoryListHtml()}</div></div>`;
