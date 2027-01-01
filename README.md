@@ -4,7 +4,7 @@ A desktop browser project based on [Search](https://github.com/driceroland/Searc
 
 | System | Implementation | Start here |
 | --- | --- | --- |
-| Linux | C++20, GTK4, WebKitGTK 6.0 | [Build and test](linux/README.md) |
+| Linux | C++20, GTK4, WebKitGTK 6.0 | [Ubuntu 24.04 amd64 prerelease](https://github.com/Resolviaai/Unnamed-browser-Dynamic/releases/tag/v1.0.32-linux.1) · [Build and test](linux/README.md) |
 | Windows 11 | Win32, Direct2D, WebView2 | [Build script](windows/build.ps1) and [sign-in changes](windows/docs/SECURE-LOGIN.md) |
 | macOS | Existing Swift and AppKit source | [Upstream instructions](README-macOS.md) |
 

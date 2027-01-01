@@ -1,6 +1,28 @@
 # Changelog
 
-What changes in Search from one version to the next, newest first.
+The SAPPION section covers the Linux and Windows ports. The original macOS Search history follows it.
+
+## SAPPION 1.0.32-linux.1 · 2027-01-01
+
+[Ubuntu 24.04 amd64 prerelease](https://github.com/Resolviaai/Unnamed-browser-Dynamic/releases/tag/v1.0.32-linux.1) · [Linux setup and limitations](linux/README.md)
+
+### Linux package
+
+- A new tab uses GTK until its first navigation. Each window has an ephemeral WebKit network session, HTTPS navigation checks and optional per-window content filters.
+- The browser checks background tabs once a minute. After ten idle minutes, eligible tabs release their WebKit renderer while retaining navigation history in memory. Switching back reloads the page. The checks skip active, loading, audible, failed, edited and non-GET submission tabs. Save important drafts before leaving a page.
+- The Ubuntu build now creates a Debian package and a SHA-256 checksum. Tests exercise two same-site tabs, the renderer lifecycle, history restoration, and installation layout.
+- This experimental Linux build blocks downloads, permission requests and pop-ups. Closing a window clears its session. The package does not include the Windows-only changes below.
+
+### Windows source and local build
+
+- Added separate new-tab and address-bar drafts, editable shortcuts, menu icons, a themed page context menu, recent download previews and camera hover feedback.
+- Improved sidebar resizing, split dragging, window corners and the bookmark bar. Site icons now load with bounded concurrency for visible bookmarks.
+- Added a local image background with a scaled preview, color and gradient controls, custom website shortcuts and consistent settings actions.
+- Added notification rules and a pause switch, multi-select history deletion, dated history export, and optional unpacked extension management.
+- Eligible hidden tabs request lower WebView2 memory usage sooner. Dictation keeps listening after empty phrases and provides feedback while waiting.
+- Password Manager opens in Settings after Windows verification. It supports adding, editing and deleting profile logins, importing and exporting CSV, and clearing saved logins. Leaving the panel or switching tabs locks the manager. Website autosave uses WebView2’s separate store.
+
+## Upstream macOS Search history
 
 **Unreleased** gathers what is done since the last version, as it lands:
 every fix and every addition gets its line the day it is merged. When a
